@@ -1,6 +1,6 @@
 # Copied from 66Leslie/booster-mjlab at 3c5b8e1 (src/mjlab_playground/tasks/getup/config/k1/env_cfgs.py).
 # Apache License 2.0, see src/humanoid_rl/tasks/getup/LICENSE.booster-mjlab. Lineage: mujocolab/mjlab_playground (Apache-2.0).
-# Changed: imports point to this package; joint and body names follow Booster's K1_22dof.xml.
+# Changed: imports point to this package; joint and body names follow Booster's K1_22dof.xml; energy cap re-enabled.
 """Booster K1 getup environment configuration."""
 
 from mjlab.envs import ManagerBasedRlEnvCfg
@@ -125,6 +125,18 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
           {"step": 2500 * 24, "weight": -0.002},
           {"step": 3500 * 24, "weight": -0.005},
           {"step": 4500 * 24, "weight": -0.008},
+        ],
+      },
+    ),
+    # Base config's power cap (W), on the joint_vel schedule above.
+    "energy_threshold": CurriculumTermCfg(
+      func=mdp.termination_curriculum,
+      params={
+        "termination_name": "energy",
+        "stages": [
+          {"step": 2500 * 24, "params": {"threshold": 1000.0}},
+          {"step": 3500 * 24, "params": {"threshold": 700.0}},
+          {"step": 4500 * 24, "params": {"threshold": 400.0}},
         ],
       },
     ),
