@@ -13,6 +13,7 @@ from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
 from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
+from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
@@ -184,6 +185,34 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   }
 
   ##
+  # Curriculum
+  ##
+
+  # Ball start distance grows from a kick in place (0.3-0.6 m: one leg swing reaches it) to
+  # walking about 3 m to the ball; commanded speeds grow with it, as the goal distance
+  # follows the speed (KickCommand). Levels 0-2 fade the strike-zone weight as Joga does.
+  curriculum = {
+    "kick_levels": CurriculumTermCfg(
+      func=mdp.kick_curriculum,
+      params={
+        "command_name": "kick",
+        "strike_zone_reward": "ball_in_strike_zone",
+        "levels": [
+          {"ball_distance_range": (0.3, 0.6), "speed_range": (1.5, 2.5), "strike_zone_weight": 1.5},
+          {"ball_distance_range": (0.3, 0.8), "speed_range": (1.5, 3.0), "strike_zone_weight": 1.0},
+          {"ball_distance_range": (0.3, 1.2), "speed_range": (2.0, 3.5), "strike_zone_weight": 0.5},
+          {"ball_distance_range": (0.3, 1.8), "speed_range": (2.0, 4.0), "strike_zone_weight": 0.5},
+          {"ball_distance_range": (0.3, 2.4), "speed_range": (2.5, 5.0), "strike_zone_weight": 0.5},
+          {"ball_distance_range": (0.3, 3.0), "speed_range": (3.0, 6.0), "strike_zone_weight": 0.5},
+        ],
+        "promote_above": 0.6,
+        "demote_below": 0.2,
+        "min_episodes": 2000,
+      },
+    ),
+  }
+
+  ##
   # Terminations
   ##
 
@@ -209,7 +238,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     events=events,
     rewards=rewards,
     terminations=terminations,
-    curriculum={},
+    curriculum=curriculum,
     viewer=ViewerConfig(
       origin_type=ViewerConfig.OriginType.ASSET_BODY,
       entity_name="robot",
@@ -229,5 +258,5 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       ),
     ),
     decimation=4,  # 50 Hz policy.
-    episode_length_s=5.0,
+    episode_length_s=6.0,  # Room to walk about 3 m to the ball at the last level.
   )
