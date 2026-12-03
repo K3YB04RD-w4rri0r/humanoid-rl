@@ -1,0 +1,107 @@
+"""Kick rewards, after Joga's passing/shooting column (Narula et al., MIT, appendix Table V).
+
+Before the strike (I_pre) the robot is drawn to the ball and made to face it, at a small cost
+per step; during a short window after it (I_win) the ball velocity is compared with v_cmd;
+afterwards the robot is rewarded for standing still, so that it does not chase the ball.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+import torch
+from mjlab.entity import Entity
+from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactSensor
+from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
+
+if TYPE_CHECKING:
+  from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
+
+  from .commands import KickCommand
+
+_ROBOT = SceneEntityCfg("robot")
+
+
+def _kick(env: ManagerBasedRlEnv, command_name: str) -> KickCommand:
+  return env.command_manager.get_term(command_name)
+
+
+def _ball_in_yaw_frame(env: ManagerBasedRlEnv, command: KickCommand) -> torch.Tensor:
+  """Ball relative to the robot root, in the robot's yaw frame, (x, y)."""
+  heading = yaw_quat(command.robot.data.root_link_quat_w)
+  rel = command.ball.data.root_link_pos_w - command.robot.data.root_link_pos_w
+  return quat_apply_inverse(heading, rel)[:, :2]
+
+
+def ball_exit_velocity(env: ManagerBasedRlEnv, command_name: str, z_weight: float = 0.0) -> torch.Tensor:
+  """I_win exp(-|v_ball,xy - v_cmd|^2 - z_weight v_ball,z^2). z_weight > 0 penalizes loft (passes)."""
+  command = _kick(env, command_name)
+  vel = command.ball.data.root_link_lin_vel_w
+  error = torch.sum(torch.square(vel[:, :2] - command.vel_cmd_w[:, :2]), dim=-1)
+  return command.in_kick_window.float() * torch.exp(-error - z_weight * torch.square(vel[:, 2]))
+
+
+def ball_in_strike_zone(
+  env: ManagerBasedRlEnv, command_name: str, zone: tuple[float, float], sharpness: float = 6.0
+) -> torch.Tensor:
+  """I_pre exp(-sharpness |p_ball - zone|^2): ball at the zone point of the robot's yaw frame."""
+  command = _kick(env, command_name)
+  zone_t = torch.tensor(zone, device=env.device)
+  dist_sq = torch.sum(torch.square(_ball_in_yaw_frame(env, command) - zone_t), dim=-1)
+  return command.before_kick.float() * torch.exp(-sharpness * dist_sq)
+
+
+def face_ball(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
+  """I_pre exp(-2 (1 - x)), x the forward component of the unit robot-to-ball vector."""
+  command = _kick(env, command_name)
+  rel = _ball_in_yaw_frame(env, command)
+  forward = rel[:, 0] / torch.clamp(torch.norm(rel, dim=-1), min=1e-6)
+  return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward))
+
+
+def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
+  """(1 - I_pre) exp(-2 |v_base,xy|): stay in place once the ball is gone."""
+  command = _kick(env, command_name)
+  speed = torch.norm(command.robot.data.root_link_lin_vel_w[:, :2], dim=-1)
+  return command.kicked.float() * torch.exp(-2.0 * speed)
+
+
+def time_to_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
+  """I_pre: 1 per step until the strike (use a negative weight)."""
+  return _kick(env, command_name).before_kick.float()
+
+
+def goal_scored(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
+  """1 on the step the whole ball enters the goal. Not in Joga: a small bonus of ours."""
+  return _kick(env, command_name).scored_now.float()
+
+
+def contact_count(env: ManagerBasedRlEnv, sensor_name: str, force_threshold: float = 5.0) -> torch.Tensor:
+  """Number of the sensor's primaries in contact with more than force_threshold newtons."""
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.force is not None
+  return torch.sum(torch.norm(sensor.data.force, dim=-1) > force_threshold, dim=-1).float()
+
+
+def foot_clearance(
+  env: ManagerBasedRlEnv, target_height: float, stance_height: float, asset_cfg: SceneEntityCfg = _ROBOT
+) -> torch.Tensor:
+  """sum_i |h_i - target| |v_i,xy|: moving feet should be at the target height (flat ground).
+
+  h_i is the foot body height above its standing height, so this works without foot sites.
+  """
+  asset: Entity = env.scene[asset_cfg.name]
+  height = asset.data.body_link_pos_w[:, asset_cfg.body_ids, 2] - stance_height
+  speed = torch.norm(asset.data.body_link_lin_vel_w[:, asset_cfg.body_ids, :2], dim=-1)
+  return torch.sum(torch.abs(height - target_height) * speed, dim=-1)
+
+
+def foot_slip(env: ManagerBasedRlEnv, sensor_name: str, asset_cfg: SceneEntityCfg = _ROBOT) -> torch.Tensor:
+  """sum_i contact_i |v_i,xy|^2: feet on the ground should not slide."""
+  asset: Entity = env.scene[asset_cfg.name]
+  sensor: ContactSensor = env.scene[sensor_name]
+  assert sensor.data.found is not None
+  in_contact = (sensor.data.found > 0).float()
+  speed_sq = torch.sum(torch.square(asset.data.body_link_lin_vel_w[:, asset_cfg.body_ids, :2]), dim=-1)
+  return torch.sum(in_contact * speed_sq, dim=-1)

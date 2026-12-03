@@ -52,8 +52,14 @@ class KickCommand(CommandTerm):
     """Point on the goal line that v_cmd aims at."""
     self.scored = torch.zeros(n, dtype=torch.bool, device=device)
     """Latched once the whole ball is in the goal during this episode."""
+    self.scored_now = torch.zeros(n, dtype=torch.bool, device=device)
+    """True on the step the goal is scored."""
+    self.kicked = torch.zeros(n, dtype=torch.bool, device=device)
+    """Latched once the ball first moves faster than kick_speed_threshold (the strike)."""
+    self.steps_since_kick = torch.zeros(n, dtype=torch.long, device=device)
 
     self.metrics["goal_scored"] = torch.zeros(n, device=device)
+    self.metrics["kicked"] = torch.zeros(n, device=device)
     self.metrics["commanded_speed"] = torch.zeros(n, device=device)
     self.metrics["goal_distance"] = torch.zeros(n, device=device)
 
@@ -72,9 +78,27 @@ class KickCommand(CommandTerm):
       & (ball_g[:, 2] < GOAL_HEIGHT)
     )
 
+  @property
+  def before_kick(self) -> torch.Tensor:
+    """Joga's I_pre: 1 until the strike."""
+    return ~self.kicked
+
+  @property
+  def in_kick_window(self) -> torch.Tensor:
+    """Joga's I_win: 1 during the short window after the strike, where the kick is judged."""
+    return self.kicked & (self.steps_since_kick <= self.cfg.kick_window_steps)
+
   def _update_metrics(self) -> None:
-    self.scored |= self.ball_in_goal()
+    # Runs once per policy step, after the rewards: rewards see the kick state of the
+    # previous step (one step late, 20 ms).
+    ball_speed = torch.norm(self.ball.data.root_link_lin_vel_w[:, :2], dim=-1)
+    self.steps_since_kick += self.kicked.long()
+    self.kicked |= ball_speed > self.cfg.kick_speed_threshold
+    in_goal = self.ball_in_goal()
+    self.scored_now = in_goal & ~self.scored
+    self.scored |= in_goal
     self.metrics["goal_scored"] = self.scored.float()
+    self.metrics["kicked"] = self.kicked.float()
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
     n, device = len(env_ids), self.device
@@ -115,6 +139,9 @@ class KickCommand(CommandTerm):
     self.goal_quat_w[env_ids] = goal_quat
     self.target_pos_w[env_ids] = target
     self.scored[env_ids] = False
+    self.scored_now[env_ids] = False
+    self.kicked[env_ids] = False
+    self.steps_since_kick[env_ids] = 0
     self.metrics["commanded_speed"][env_ids] = speed
     self.metrics["goal_distance"][env_ids] = distance
 
@@ -162,6 +189,11 @@ class KickCommandCfg(CommandTermCfg):
   """m, ball to goal line. At the slowest commands the goal line is just past the ball."""
   post_margin: float = 0.2
   """m, aim point at least this far from the inner face of the posts."""
+  kick_speed_threshold: float = 0.3
+  """m/s, ball speed that marks the strike."""
+  kick_window_steps: int = 5
+  """Policy steps (0.1 s at 50 Hz) after the strike during which the ball velocity is rewarded.
+  Short, because a kicked ball slides and slows down quickly."""
 
   def build(self, env: ManagerBasedRlEnv) -> KickCommand:
     return KickCommand(self, env)

@@ -15,6 +15,7 @@ from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.event_manager import EventTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.scene import SceneCfg
@@ -116,6 +117,73 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   }
 
   ##
+  # Rewards
+  ##
+
+  # Joga Table V, passing/shooting column, same weights. Left out for now: foot swing height
+  # (-0.25) and angular momentum (-0.02). Added: a goal bonus.
+  kick = {"command_name": "kick"}
+  rewards = {
+    # Task.
+    "ball_exit_velocity": RewardTermCfg(func=mdp.ball_exit_velocity, weight=15.0, params=kick),
+    "ball_in_strike_zone": RewardTermCfg(
+      func=mdp.ball_in_strike_zone,
+      weight=1.5,  # Faded by the curriculum, so the robot does not keep chasing the ball.
+      params={**kick, "zone": (0.1, 0.0)},  # Set per-robot.
+    ),
+    "face_ball": RewardTermCfg(func=mdp.face_ball, weight=1.0, params=kick),
+    "still_after_kick": RewardTermCfg(func=mdp.still_after_kick, weight=2.0, params=kick),
+    "time_to_kick": RewardTermCfg(func=mdp.time_to_kick, weight=-0.25, params=kick),
+    "goal_scored": RewardTermCfg(func=mdp.goal_scored, weight=2.0, params=kick),
+    # Regularization.
+    "upright": RewardTermCfg(
+      func=mdp.upright,
+      weight=1.0,
+      params={"std": math.sqrt(0.2), "asset_cfg": SceneEntityCfg("robot", body_names=())},  # Set per-robot.
+    ),
+    "pose": RewardTermCfg(
+      func=mdp.posture,
+      weight=1.0,
+      params={"asset_cfg": SceneEntityCfg("robot", joint_names=(".*",)), "std": {}},  # Set per-robot.
+    ),
+    # Penalties.
+    "foot_clearance": RewardTermCfg(
+      func=mdp.foot_clearance,
+      weight=-2.0,
+      params={
+        "target_height": 0.1,  # Set per-robot.
+        "stance_height": 0.0,  # Set per-robot.
+        "asset_cfg": SceneEntityCfg("robot", body_names=()),  # Set per-robot.
+      },
+    ),
+    "flat_orientation": RewardTermCfg(func=mdp.flat_orientation_l2, weight=-1.5),
+    "joint_pos_limits": RewardTermCfg(func=mdp.joint_pos_limits, weight=-1.0),
+    "self_collisions": RewardTermCfg(
+      func=mdp.self_collision_cost, weight=-1.0, params={"sensor_name": "self_collision"}
+    ),
+    "arm_ball_contact": RewardTermCfg(
+      func=mdp.contact_count, weight=-1.0, params={"sensor_name": "arm_ball_contact"}
+    ),
+    "leg_ball_contact": RewardTermCfg(
+      func=mdp.contact_count, weight=-1.0, params={"sensor_name": "leg_ball_contact"}
+    ),
+    "foot_slip": RewardTermCfg(
+      func=mdp.foot_slip,
+      weight=-0.1,
+      params={"sensor_name": "feet_ground_contact", "asset_cfg": SceneEntityCfg("robot", body_names=())},
+    ),
+    "action_rate": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.1),
+    "torso_ang_vel": RewardTermCfg(
+      func=mdp.body_angular_velocity_penalty,
+      weight=-0.05,
+      params={"asset_cfg": SceneEntityCfg("robot", body_names=())},  # Set per-robot.
+    ),
+    "soft_landing": RewardTermCfg(
+      func=mdp.soft_landing, weight=-1e-5, params={"sensor_name": "feet_ground_contact"}
+    ),
+  }
+
+  ##
   # Terminations
   ##
 
@@ -139,7 +207,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     actions=actions,
     commands=commands,
     events=events,
-    rewards={},
+    rewards=rewards,
     terminations=terminations,
     curriculum={},
     viewer=ViewerConfig(
