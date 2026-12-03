@@ -1,0 +1,167 @@
+"""Kick command: where the ball is, which way and how fast it must leave, where the goal is.
+
+Joga-style objective: the policy is commanded a ball velocity v_cmd (horizontal), not a goal.
+At each reset this command places the ball in front of the robot, samples v_cmd, and places
+the goal on the line of v_cmd at a distance the ball can reach at that speed, so a goal
+scored means the right direction and the right speed. Placing the goal from v_cmd (rather
+than the reverse) keeps the goal reachable while the curriculum still asks for slow kicks.
+
+The robot is reset at its environment origin facing +x; the shot direction is randomized
+instead of the robot heading, which is equivalent on flat ground since every observation is
+in the robot frame.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+import torch
+from mjlab.entity import Entity
+from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
+from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, sample_uniform, yaw_quat
+
+from humanoid_rl.assets.football import BALL_RADIUS, GOAL_HEIGHT, GOAL_LINE_X, GOAL_WIDTH
+
+if TYPE_CHECKING:
+  from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
+  from mjlab.viewer.debug_visualizer import DebugVisualizer
+
+ROLL_DISTANCE_PER_SPEED_SQ = 0.15
+"""m / (m/s)^2. A kicked ball stops after about 0.15 v^2 on the nominal turf contact
+(measured by src/examples/check_football_assets.py: 4 m/s -> 2.4 m, 5 m/s -> 3.7 m)."""
+
+
+class KickCommand(CommandTerm):
+  cfg: KickCommandCfg
+
+  def __init__(self, cfg: KickCommandCfg, env: ManagerBasedRlEnv):
+    super().__init__(cfg, env)
+    self.robot: Entity = env.scene[cfg.robot_name]
+    self.ball: Entity = env.scene[cfg.ball_name]
+    self.goal: Entity = env.scene[cfg.goal_name]
+
+    n, device = self.num_envs, self.device
+    self.vel_cmd_w = torch.zeros(n, 3, device=device)
+    """Commanded ball velocity, world frame (z = 0)."""
+    self.goal_pos_w = torch.zeros(n, 3, device=device)
+    """Middle of the goal line, on the ground."""
+    self.goal_quat_w = torch.zeros(n, 4, device=device)
+    self.target_pos_w = torch.zeros(n, 3, device=device)
+    """Point on the goal line that v_cmd aims at."""
+    self.scored = torch.zeros(n, dtype=torch.bool, device=device)
+    """Latched once the whole ball is in the goal during this episode."""
+
+    self.metrics["goal_scored"] = torch.zeros(n, device=device)
+    self.metrics["commanded_speed"] = torch.zeros(n, device=device)
+    self.metrics["goal_distance"] = torch.zeros(n, device=device)
+
+  @property
+  def command(self) -> torch.Tensor:
+    """v_cmd (x, y) in the robot's yaw frame. Shape (num_envs, 2)."""
+    heading = yaw_quat(self.robot.data.root_link_quat_w)
+    return quat_apply_inverse(heading, self.vel_cmd_w)[:, :2]
+
+  def ball_in_goal(self) -> torch.Tensor:
+    """Whole ball past the goal line, between the posts, under the crossbar."""
+    ball_g = quat_apply_inverse(self.goal_quat_w, self.ball.data.root_link_pos_w - self.goal_pos_w)
+    return (
+      (ball_g[:, 0] > GOAL_LINE_X + BALL_RADIUS)
+      & (ball_g[:, 1].abs() < GOAL_WIDTH / 2)
+      & (ball_g[:, 2] < GOAL_HEIGHT)
+    )
+
+  def _update_metrics(self) -> None:
+    self.scored |= self.ball_in_goal()
+    self.metrics["goal_scored"] = self.scored.float()
+
+  def _resample_command(self, env_ids: torch.Tensor) -> None:
+    n, device = len(env_ids), self.device
+    cfg = self.cfg
+    origins = self._env.scene.env_origins[env_ids]
+    zeros = torch.zeros(n, device=device)
+
+    # Ball in front of the robot, on the ground, at rest.
+    ball_x = sample_uniform(*cfg.ball_distance_range, (n,), device=device)
+    ball_y = sample_uniform(*cfg.ball_lateral_range, (n,), device=device)
+    ball_pos = torch.stack((ball_x, ball_y, torch.full_like(ball_x, BALL_RADIUS)), dim=-1) + origins
+    ball_quat = quat_from_euler_xyz(zeros, zeros, zeros)
+    self.ball.write_root_link_pose_to_sim(torch.cat((ball_pos, ball_quat), dim=-1), env_ids=env_ids)
+    self.ball.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=device), env_ids=env_ids)
+
+    # Commanded ball velocity: direction around the robot's forward axis, speed from the curriculum.
+    angle = sample_uniform(-cfg.max_shot_angle, cfg.max_shot_angle, (n,), device=device)
+    speed = sample_uniform(*cfg.speed_range, (n,), device=device)
+    direction = torch.stack((torch.cos(angle), torch.sin(angle), zeros), dim=-1)
+    self.vel_cmd_w[env_ids] = speed.unsqueeze(-1) * direction
+
+    # Goal facing the ball, its line crossed by the shot where the ball still rolls: the ball
+    # center must travel the distance to the line, plus the post depth and a radius to be in.
+    reach = ROLL_DISTANCE_PER_SPEED_SQ * speed**2
+    fraction = sample_uniform(*cfg.goal_reach_fraction, (n,), device=device)
+    distance = torch.clamp(fraction * reach - (GOAL_LINE_X + BALL_RADIUS), *cfg.goal_distance_clip)
+    target = ball_pos + distance.unsqueeze(-1) * direction
+    target[:, 2] = origins[:, 2]
+    # Aim point anywhere on the goal line, at least post_margin from the posts.
+    half_span = GOAL_WIDTH / 2 - cfg.post_margin
+    offset = sample_uniform(-half_span, half_span, (n,), device=device)
+    lateral = torch.stack((-torch.sin(angle), torch.cos(angle), zeros), dim=-1)
+    goal_pos = target - offset.unsqueeze(-1) * lateral
+    goal_quat = quat_from_euler_xyz(zeros, zeros, angle)
+    self.goal.write_mocap_pose_to_sim(torch.cat((goal_pos, goal_quat), dim=-1), env_ids=env_ids)
+
+    self.goal_pos_w[env_ids] = goal_pos
+    self.goal_quat_w[env_ids] = goal_quat
+    self.target_pos_w[env_ids] = target
+    self.scored[env_ids] = False
+    self.metrics["commanded_speed"][env_ids] = speed
+    self.metrics["goal_distance"][env_ids] = distance
+
+  def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
+    del env_ids  # Constant within an episode.
+
+  def _debug_vis_impl(self, visualizer: DebugVisualizer) -> None:
+    for batch in visualizer.get_env_indices(self.num_envs):
+      start = self.ball.data.root_link_pos_w[batch].cpu().numpy()
+      visualizer.add_arrow(
+        start=start,
+        end=start + 0.3 * self.vel_cmd_w[batch].cpu().numpy(),
+        color=(0.1, 0.4, 1.0, 1.0),
+        width=0.015,
+        label=f"kick_command_{batch}",
+      )
+      visualizer.add_sphere(
+        center=self.target_pos_w[batch].cpu().numpy(),
+        radius=0.05,
+        color=(1.0, 0.5, 0.0, 1.0),
+        label=f"kick_target_{batch}",
+      )
+
+
+@dataclass(kw_only=True)
+class KickCommandCfg(CommandTermCfg):
+  robot_name: str = "robot"
+  ball_name: str = "ball"
+  goal_name: str = "goal"
+  resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
+  """Sampled once per episode, at reset."""
+
+  ball_distance_range: tuple[float, float] = (0.3, 0.6)
+  """m, ball ahead of the robot origin. Widened by the curriculum."""
+  ball_lateral_range: tuple[float, float] = (-0.15, 0.15)
+  """m, ball to the side of the robot."""
+  speed_range: tuple[float, float] = (1.5, 2.5)
+  """m/s, commanded ball speed. Widened by the curriculum."""
+  max_shot_angle: float = math.radians(30.0)
+  """rad, commanded direction around the robot's forward axis."""
+  goal_reach_fraction: tuple[float, float] = (0.5, 0.7)
+  """Goal line at this fraction of the ball's rolling distance at the commanded speed. Below
+  1 so that the ball still reaches it when the ball friction is randomized."""
+  goal_distance_clip: tuple[float, float] = (0.1, 4.0)
+  """m, ball to goal line. At the slowest commands the goal line is just past the ball."""
+  post_margin: float = 0.2
+  """m, aim point at least this far from the inner face of the posts."""
+
+  def build(self, env: ManagerBasedRlEnv) -> KickCommand:
+    return KickCommand(self, env)
