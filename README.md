@@ -18,4 +18,13 @@ uv run train Velocity-Flat-G1 --env.scene.num-envs 4096        # --gpu-ids "[1]"
 uv run play Velocity-Flat-G1 --checkpoint-file latest          # latest trained policy
 uv run play Velocity-Flat-G1 --agent random                    # check a task runs, no training needed
 uv run train Getup-Flat-K1 --env.scene.num-envs 4096           # K1 getting up (from booster-mjlab)
+uv run train PlayFootball-Flat-K1 --env.scene.num-envs 4096    # K1 kicking a ball into a goal
+```
+
+`PlayFootball-Flat-K1` follows Joga's shooting skill ([docs/literature-review.md](docs/literature-review.md)): the policy is commanded a ball velocity towards a goal, and a curriculum moves the ball from a kick in place to about 3 m away. TensorBoard shows the curriculum level (`Curriculum/kick_levels/level`) and the goal rate (`Metrics/kick/goal_scored`).
+
+```bash
+uv run python src/examples/check_football_assets.py            # ball physics and goal checks (CPU)
+uv run python src/examples/check_football_assets.py --view     # the K1, ball and goal in the MuJoCo viewer
+CUDA_VISIBLE_DEVICES= uv run train PlayFootball-Flat-K1 --env.scene.num-envs 8 --agent.max-iterations 3  # wiring check on CPU, slow
 ```
