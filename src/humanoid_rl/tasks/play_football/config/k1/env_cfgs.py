@@ -106,5 +106,10 @@ def booster_k1_play_football_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
 
   if play:
     cfg.observations["actor"].enable_corruption = False
+    # The curriculum level is not saved in checkpoints and would restart at level 0 (ball within
+    # 0.6 m), never promoting with a few play environments: show the hardest level instead.
+    hardest = cfg.curriculum.pop("kick_levels").params["levels"][-1]
+    cfg.commands["kick"].ball_distance_range = hardest["ball_distance_range"]
+    cfg.commands["kick"].speed_range = hardest["speed_range"]
 
   return cfg
