@@ -1,15 +1,14 @@
 """Performance-driven kick curriculum.
 
 One difficulty ladder for all environments. Each level sets how far the ball starts from the
-robot, the commanded ball speeds, and the strike-zone reward weight. The level moves up when
-the goal rate of the episodes finished at the current level is high, and down when it is low,
-so the task stays reachable: early on, a nearby ball and slow commands; later, the robot must
-walk to the ball and strike harder (Joga raises the commanded speed by iteration instead).
+robot and the commanded ball speeds. The level moves up when the goal rate of the episodes
+finished at the current level is high, and down when it is low, so the task stays reachable:
+early on, a nearby ball and slow commands; later, the robot must walk to the ball and strike
+harder (Joga raises the commanded speed by iteration instead).
 
-The strike-zone weight fades with the levels, as in Joga: before the strike the robot earns
-strike zone + face ball - time to kick, after it only still after kick. With the starting
-weight, waiting next to the ball can pay as much as kicking it; fading the weight makes the
-strike worth more than waiting.
+The strike-zone reward weight is not part of this ladder: it fades by iteration instead (see
+the env config). Tied to the levels, it never faded: waiting next to the ball paid as much as
+kicking, so no goals were scored, so the level never rose.
 """
 
 from __future__ import annotations
@@ -28,7 +27,6 @@ if TYPE_CHECKING:
 class KickLevel(TypedDict):
   ball_distance_range: tuple[float, float]
   speed_range: tuple[float, float]
-  strike_zone_weight: float
 
 
 class kick_curriculum:
@@ -45,14 +43,12 @@ class kick_curriculum:
     command: KickCommand = env.command_manager.get_term(params["command_name"])
     command.cfg.ball_distance_range = stage["ball_distance_range"]
     command.cfg.speed_range = stage["speed_range"]
-    env.reward_manager.get_term_cfg(params["strike_zone_reward"]).weight = stage["strike_zone_weight"]
 
   def __call__(
     self,
     env: ManagerBasedRlEnv,
     env_ids: torch.Tensor,
     command_name: str,
-    strike_zone_reward: str,
     levels: list[KickLevel],
     promote_above: float,
     demote_below: float,
@@ -75,7 +71,7 @@ class kick_curriculum:
         step = -1
       if step:
         self.level += step
-        self._apply(env, {"levels": levels, "command_name": command_name, "strike_zone_reward": strike_zone_reward})
+        self._apply(env, {"levels": levels, "command_name": command_name})
 
     stage = levels[self.level]
     return {

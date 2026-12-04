@@ -129,7 +129,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     "ball_exit_velocity": RewardTermCfg(func=mdp.ball_exit_velocity, weight=15.0, params=kick),
     "ball_in_strike_zone": RewardTermCfg(
       func=mdp.ball_in_strike_zone,
-      weight=1.5,  # Faded by the curriculum, so the robot does not keep chasing the ball.
+      weight=1.5,  # Faded by strike_zone_fade, so waiting by the ball stops paying.
       params={**kick, "zone": (0.1, 0.0)},  # Set per-robot.
     ),
     "face_ball": RewardTermCfg(func=mdp.face_ball, weight=1.0, params=kick),
@@ -190,24 +190,37 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
 
   # Ball start distance grows from a kick in place (0.3-0.6 m: one leg swing reaches it) to
   # walking about 3 m to the ball; commanded speeds grow with it, as the goal distance
-  # follows the speed (KickCommand). Levels 0-2 fade the strike-zone weight as Joga does.
+  # follows the speed (KickCommand).
   curriculum = {
     "kick_levels": CurriculumTermCfg(
       func=mdp.kick_curriculum,
       params={
         "command_name": "kick",
-        "strike_zone_reward": "ball_in_strike_zone",
         "levels": [
-          {"ball_distance_range": (0.3, 0.6), "speed_range": (1.5, 2.5), "strike_zone_weight": 1.5},
-          {"ball_distance_range": (0.3, 0.8), "speed_range": (1.5, 3.0), "strike_zone_weight": 1.0},
-          {"ball_distance_range": (0.3, 1.2), "speed_range": (2.0, 3.5), "strike_zone_weight": 0.5},
-          {"ball_distance_range": (0.3, 1.8), "speed_range": (2.0, 4.0), "strike_zone_weight": 0.5},
-          {"ball_distance_range": (0.3, 2.4), "speed_range": (2.5, 5.0), "strike_zone_weight": 0.5},
-          {"ball_distance_range": (0.3, 3.0), "speed_range": (3.0, 6.0), "strike_zone_weight": 0.5},
+          {"ball_distance_range": (0.3, 0.6), "speed_range": (1.5, 2.5)},
+          {"ball_distance_range": (0.3, 0.8), "speed_range": (1.5, 3.0)},
+          {"ball_distance_range": (0.3, 1.2), "speed_range": (2.0, 3.5)},
+          {"ball_distance_range": (0.3, 1.8), "speed_range": (2.0, 4.0)},
+          {"ball_distance_range": (0.3, 2.4), "speed_range": (2.5, 5.0)},
+          {"ball_distance_range": (0.3, 3.0), "speed_range": (3.0, 6.0)},
         ],
         "promote_above": 0.6,
         "demote_below": 0.2,
         "min_episodes": 2000,
+      },
+    ),
+    # Joga's Table VII fade, by iteration (24 env steps each, as in rl_cfg.py). Before the strike
+    # the robot earns strike zone + face ball - time to kick (2.25 per step at weight 1.5), after
+    # it still after kick (2.0): at 0.5, waiting pays 1.25 and kicking becomes worth it.
+    "strike_zone_fade": CurriculumTermCfg(
+      func=mdp.reward_curriculum,
+      params={
+        "reward_name": "ball_in_strike_zone",
+        "stages": [
+          {"step": 0, "weight": 1.5},
+          {"step": 400 * 24, "weight": 1.0},
+          {"step": 1200 * 24, "weight": 0.5},
+        ],
       },
     ),
   }
