@@ -13,6 +13,8 @@ def booster_k1_play_football_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
     ),
     critic=RslRlModelCfg(hidden_dims=(512, 256, 128), activation="elu", obs_normalization=True),
     algorithm=RslRlPpoAlgorithmCfg(
+      # rsl_rl's PPO, plus gradient norms and W&B histograms (humanoid_rl/rl/ppo.py).
+      class_name="humanoid_rl.rl.ppo:GradLoggingPPO",
       value_loss_coef=1.0,
       use_clipped_value_loss=True,
       clip_param=0.2,
