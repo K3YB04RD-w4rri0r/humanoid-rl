@@ -82,6 +82,18 @@ class KickCommand(CommandTerm):
     self.metrics["commanded_speed"] = torch.zeros(n, device=device)
     self.metrics["goal_distance"] = torch.zeros(n, device=device)
 
+  @staticmethod
+  def of(env: ManagerBasedRlEnv, name: str) -> KickCommand:
+    """The environment's kick command term called name.
+
+    The command manager types its terms as CommandTerm (or None, for the null manager): the check
+    narrows the type, and fails clearly if the term is another command.
+    """
+    term = env.command_manager.get_term(name)
+    if not isinstance(term, KickCommand):
+      raise TypeError(f"Command {name!r} is {type(term).__name__}, not KickCommand.")
+    return term
+
   @property
   def command(self) -> torch.Tensor:
     """v_cmd (x, y) in the robot's yaw frame. Shape (num_envs, 2)."""

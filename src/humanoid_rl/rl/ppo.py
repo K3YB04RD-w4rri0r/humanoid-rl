@@ -45,6 +45,7 @@ class GradLoggingPPO(PPO):
 
   def _accumulate(self, name: str):
     def hook(param: torch.Tensor) -> None:
+      assert param.grad is not None  # Called once the gradient is accumulated.
       self._sq_sum[name] += param.grad.detach().pow(2).sum()
 
     return hook

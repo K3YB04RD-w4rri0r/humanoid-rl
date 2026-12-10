@@ -19,10 +19,11 @@ from typing import TYPE_CHECKING, TypedDict
 import torch
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 
+from .commands import KickCommand
+
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 
-  from .commands import KickCommand
 
 
 class KickLevel(TypedDict):
@@ -47,7 +48,7 @@ class kick_curriculum:
 
   def _apply(self, env: ManagerBasedRlEnv, params: dict) -> None:
     stage: KickLevel = params["levels"][self.level]
-    command: KickCommand = env.command_manager.get_term(params["command_name"])
+    command = KickCommand.of(env, params["command_name"])
     for field, value in stage.items():
       setattr(command.cfg, field, value)
 
@@ -64,7 +65,7 @@ class kick_curriculum:
     # Called before the kick command resamples, so it still holds the finished episodes.
     # Skip the reset at startup, before any episode was played.
     if env.common_step_counter > 0:
-      command: KickCommand = env.command_manager.get_term(command_name)
+      command = KickCommand.of(env, command_name)
       self.episodes += len(env_ids)
       self.goals += int(command.scored[env_ids].sum())
 

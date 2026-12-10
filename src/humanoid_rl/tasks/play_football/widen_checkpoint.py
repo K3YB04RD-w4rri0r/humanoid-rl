@@ -44,8 +44,9 @@ def current_layouts() -> tuple[dict[str, Layout], int]:
   env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
   manager = env.observation_manager
   history = cfg.observations["actor"].history_length
+  assert history, "the actor group sets its history length"
   assert cfg.observations["critic"].history_length == history
-  layouts = {}
+  layouts: dict[str, Layout] = {}
   for group in ("actor", "critic"):
     dims = [math.prod(d) // history for d in manager.group_obs_term_dim[group]]
     layouts[group] = list(zip(manager.active_terms[group], dims, strict=True))

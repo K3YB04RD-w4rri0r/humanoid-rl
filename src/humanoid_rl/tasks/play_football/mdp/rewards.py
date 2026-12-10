@@ -15,16 +15,17 @@ from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
 from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
 
+from .commands import KickCommand
+
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 
-  from .commands import KickCommand
 
 _ROBOT = SceneEntityCfg("robot")
 
 
 def _kick(env: ManagerBasedRlEnv, command_name: str) -> KickCommand:
-  return env.command_manager.get_term(command_name)
+  return KickCommand.of(env, command_name)
 
 
 def _ball_in_yaw_frame(env: ManagerBasedRlEnv, command: KickCommand) -> torch.Tensor:

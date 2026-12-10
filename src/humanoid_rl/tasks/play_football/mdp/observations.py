@@ -10,11 +10,11 @@ from mjlab.managers.observation_manager import ObservationTermCfg
 from mjlab.utils.lab_api.math import quat_apply_inverse
 
 from .ball_filter import BallKalmanFilter
+from .commands import KickCommand
 
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 
-  from .commands import KickCommand
 
 
 def _to_base(env: ManagerBasedRlEnv, vec_w: torch.Tensor, robot_name: str) -> torch.Tensor:
@@ -37,7 +37,7 @@ def ball_lin_vel_b(env: ManagerBasedRlEnv, ball_name: str = "ball", robot_name: 
 
 def kick_target_pos_b(env: ManagerBasedRlEnv, command_name: str = "kick", robot_name: str = "robot") -> torch.Tensor:
   """Goal center (middle of the goal line) relative to the robot root, base frame. Shape (num_envs, 3)."""
-  command: KickCommand = env.command_manager.get_term(command_name)
+  command = KickCommand.of(env, command_name)
   robot: Entity = env.scene[robot_name]
   return _to_base(env, command.goal_pos_w - robot.data.root_link_pos_w, robot_name)
 
