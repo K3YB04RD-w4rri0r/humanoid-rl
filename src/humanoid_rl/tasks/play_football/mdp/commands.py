@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import torch
 from mjlab.entity import Entity
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
+from mjlab.sensor import ContactSensor
 from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, sample_uniform, yaw_quat
 
 from humanoid_rl.assets.football import BALL_RADIUS, GOAL_HEIGHT, GOAL_LINE_X, GOAL_WIDTH
@@ -41,6 +42,7 @@ class KickCommand(CommandTerm):
     self.robot: Entity = env.scene[cfg.robot_name]
     self.ball: Entity = env.scene[cfg.ball_name]
     self.goal: Entity = env.scene[cfg.goal_name]
+    self.foot_ball_contact: ContactSensor = env.scene[cfg.foot_contact_sensor_name]
 
     n, device = self.num_envs, self.device
     self.vel_cmd_w = torch.zeros(n, 3, device=device)
@@ -55,7 +57,7 @@ class KickCommand(CommandTerm):
     self.scored_now = torch.zeros(n, dtype=torch.bool, device=device)
     """True on the step the goal is scored."""
     self.kicked = torch.zeros(n, dtype=torch.bool, device=device)
-    """Latched once the ball first moves faster than kick_speed_threshold (the strike)."""
+    """Latched once a foot first pushes the ball harder than kick_force_threshold (the strike)."""
     self.steps_since_kick = torch.zeros(n, dtype=torch.long, device=device)
 
     self.metrics["goal_scored"] = torch.zeros(n, device=device)
@@ -78,6 +80,15 @@ class KickCommand(CommandTerm):
       & (ball_g[:, 2] < GOAL_HEIGHT)
     )
 
+  def foot_struck_ball(self) -> torch.Tensor:
+    """A foot pushed the ball harder than kick_force_threshold during the last policy step.
+
+    By contact rather than by ball speed, so that it also works when the ball already rolls.
+    """
+    forces = self.foot_ball_contact.data.force_history  # (envs, feet, substeps, 3)
+    assert forces is not None
+    return (torch.norm(forces, dim=-1) > self.cfg.kick_force_threshold).flatten(1).any(dim=-1)
+
   @property
   def before_kick(self) -> torch.Tensor:
     """Joga's I_pre: 1 until the strike."""
@@ -91,9 +102,8 @@ class KickCommand(CommandTerm):
   def _update_metrics(self) -> None:
     # Runs once per policy step, after the rewards: rewards see the kick state of the
     # previous step (one step late, 20 ms).
-    ball_speed = torch.norm(self.ball.data.root_link_lin_vel_w[:, :2], dim=-1)
     self.steps_since_kick += self.kicked.long()
-    self.kicked |= ball_speed > self.cfg.kick_speed_threshold
+    self.kicked |= self.foot_struck_ball()
     in_goal = self.ball_in_goal()
     self.scored_now = in_goal & ~self.scored
     self.scored |= in_goal
@@ -171,6 +181,8 @@ class KickCommandCfg(CommandTermCfg):
   robot_name: str = "robot"
   ball_name: str = "ball"
   goal_name: str = "goal"
+  foot_contact_sensor_name: str = "foot_ball_contact"
+  """Contact sensor between the feet and the ball, with a substep history (set per robot)."""
   resampling_time_range: tuple[float, float] = (1.0e9, 1.0e9)
   """Sampled once per episode, at reset."""
 
@@ -189,8 +201,9 @@ class KickCommandCfg(CommandTermCfg):
   """m, ball to goal line. At the slowest commands the goal line is just past the ball."""
   post_margin: float = 0.2
   """m, aim point at least this far from the inner face of the posts."""
-  kick_speed_threshold: float = 0.3
-  """m/s, ball speed that marks the strike."""
+  kick_force_threshold: float = 10.0
+  """N, foot-ball contact force that marks the strike. A 3 m/s strike on the 0.2 kg ball,
+  about 10 ms long, pushes about 60 N; a foot brushing the ball pushes much less."""
   kick_window_steps: int = 5
   """Policy steps (0.1 s at 50 Hz) after the strike during which the ball velocity is rewarded.
   Short, because a kicked ball slides and slows down quickly."""

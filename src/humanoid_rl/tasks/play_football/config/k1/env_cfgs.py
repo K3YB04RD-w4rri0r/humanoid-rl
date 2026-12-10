@@ -65,6 +65,17 @@ def _contact_sensors() -> tuple[ContactSensorCfg, ...]:
       reduce="netforce",
       num_slots=1,
     ),
+    # The feet: marks the strike (KickCommand). A strike lasts about 10 ms, less than a policy
+    # step (4 substeps of 5 ms), so the last 4 substeps are kept.
+    ContactSensorCfg(
+      name="foot_ball_contact",
+      primary=ContactMatch(mode="subtree", pattern=r"^(left|right)_ankle_roll_link$", entity="robot"),
+      secondary=ball,
+      fields=("found", "force"),
+      reduce="netforce",
+      num_slots=1,
+      history_length=4,
+    ),
     # Legs except the feet: the ball should be struck with the foot.
     ContactSensorCfg(
       name="leg_ball_contact",
