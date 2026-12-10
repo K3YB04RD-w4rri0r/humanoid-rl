@@ -6,17 +6,17 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
-
 from mjlab.entity import Entity
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import BuiltinSensor, ContactSensor
 from mjlab.sensor.terrain_height_sensor import TerrainHeightSensor
-from humanoid_rl.tasks.velocity.mdp.terrain_utils import terrain_normal_from_sensors
 from mjlab.utils.lab_api.math import quat_apply, quat_apply_inverse
 from mjlab.utils.lab_api.string import (
   resolve_matching_names_values,
 )
+
+from humanoid_rl.tasks.velocity.mdp.terrain_utils import terrain_normal_from_sensors
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -76,9 +76,7 @@ class upright:
   """
 
   def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
-    self._terrain_sensor_names: tuple[str, ...] | None = cfg.params.get(
-      "terrain_sensor_names"
-    )
+    self._terrain_sensor_names: tuple[str, ...] | None = cfg.params.get("terrain_sensor_names")
     self._debug_vis_enabled = True
     self._env = env
     self._asset_cfg: SceneEntityCfg = cfg.params.get("asset_cfg", _DEFAULT_ASSET_CFG)
@@ -122,9 +120,7 @@ class upright:
 
     terrain_normal = terrain_normal_from_sensors(env, self._terrain_sensor_names)
     body_quat_w = self._get_body_quat_w(asset, self._asset_cfg)
-    up_local = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand_as(
-      body_quat_w[:, :3]
-    )
+    up_local = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand_as(body_quat_w[:, :3])
     body_up_w = quat_apply(body_quat_w, up_local)
 
     positions = asset.data.root_link_pos_w.cpu().numpy()
@@ -223,9 +219,7 @@ def feet_air_time(
   reward = torch.sum(in_range.float(), dim=1)
   in_air = current_air_time > 0
   num_in_air = torch.sum(in_air.float())
-  mean_air_time = torch.sum(current_air_time * in_air.float()) / torch.clamp(
-    num_in_air, min=1
-  )
+  mean_air_time = torch.sum(current_air_time * in_air.float()) / torch.clamp(num_in_air, min=1)
   env.extras["log"]["Metrics/air_time_mean"] = mean_air_time
   if command_name is not None:
     command = env.command_manager.get_command(command_name)
@@ -277,9 +271,7 @@ class feet_swing_height:
       f"feet_swing_height requires a TerrainHeightSensor, got {type(height_sensor).__name__}"
     )
     num_feet = height_sensor.num_frames
-    self.peak_heights = torch.zeros(
-      (env.num_envs, num_feet), device=env.device, dtype=torch.float32
-    )
+    self.peak_heights = torch.zeros((env.num_envs, num_feet), device=env.device, dtype=torch.float32)
     self.step_dt = env.step_dt
 
   def __call__(
@@ -312,9 +304,7 @@ class feet_swing_height:
     cost = torch.sum(torch.square(error) * first_contact.float(), dim=1) * active
     num_landings = torch.sum(first_contact.float())
     peak_heights_at_landing = self.peak_heights * first_contact.float()
-    mean_peak_height = torch.sum(peak_heights_at_landing) / torch.clamp(
-      num_landings, min=1
-    )
+    mean_peak_height = torch.sum(peak_heights_at_landing) / torch.clamp(num_landings, min=1)
     env.extras["log"]["Metrics/peak_height_mean"] = mean_peak_height
     self.peak_heights = torch.where(
       first_contact,
@@ -352,9 +342,7 @@ def feet_slip(
   vel_xy_norm_sq = torch.square(vel_xy_norm)  # [B, N]
   cost = torch.sum(vel_xy_norm_sq * in_contact, dim=1) * active
   num_in_contact = torch.sum(in_contact)
-  mean_slip_vel = torch.sum(vel_xy_norm * in_contact) / torch.clamp(
-    num_in_contact, min=1
-  )
+  mean_slip_vel = torch.sum(vel_xy_norm * in_contact) / torch.clamp(num_in_contact, min=1)
   env.extras["log"]["Metrics/slip_velocity_mean"] = mean_slip_vel
   return cost
 
@@ -411,17 +399,13 @@ class variable_posture:
     self.default_joint_pos = default_joint_pos
 
     asset_cfg = cfg.params["asset_cfg"]
-    _, joint_names = asset.find_joints(
-      asset_cfg.joint_names, preserve_order=asset_cfg.preserve_order
-    )
+    _, joint_names = asset.find_joints(asset_cfg.joint_names, preserve_order=asset_cfg.preserve_order)
 
     _, _, std_standing = resolve_matching_names_values(
       data=cfg.params["std_standing"],
       list_of_strings=joint_names,
     )
-    self.std_standing = torch.tensor(
-      std_standing, device=env.device, dtype=torch.float32
-    )
+    self.std_standing = torch.tensor(std_standing, device=env.device, dtype=torch.float32)
 
     _, _, std_walking = resolve_matching_names_values(
       data=cfg.params["std_walking"],
@@ -457,9 +441,7 @@ class variable_posture:
     total_speed = linear_speed + angular_speed
 
     standing_mask = (total_speed < walking_threshold).float()
-    walking_mask = (
-      (total_speed >= walking_threshold) & (total_speed < running_threshold)
-    ).float()
+    walking_mask = ((total_speed >= walking_threshold) & (total_speed < running_threshold)).float()
     running_mask = (total_speed >= running_threshold).float()
 
     std = (

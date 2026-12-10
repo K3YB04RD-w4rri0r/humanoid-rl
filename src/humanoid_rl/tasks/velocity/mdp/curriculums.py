@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, TypedDict, cast
 
 import torch
-
 from mjlab.entity import Entity
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 
@@ -56,14 +55,12 @@ def terrain_levels_vel(
   # Episodes that ended early owe the time left at the current command, so that
   # falling does not shrink the requirement.
   time_left = env.max_episode_length_s - env.episode_length_buf[env_ids] * env.step_dt
-  commanded_distance = torch.norm(
-    command_term.commanded_displacement_w[env_ids], dim=1
-  ) + torch.norm(command_term.command[env_ids, :2], dim=1) * time_left.clamp(min=0.0)
+  commanded_distance = torch.norm(command_term.commanded_displacement_w[env_ids], dim=1) + torch.norm(
+    command_term.command[env_ids, :2], dim=1
+  ) * time_left.clamp(min=0.0)
 
   # Robots that walked far enough progress to harder terrains.
-  move_up = distance > torch.clamp(
-    commanded_distance * promotion_fraction, max=terrain_generator.size[0] / 2
-  )
+  move_up = distance > torch.clamp(commanded_distance * promotion_fraction, max=terrain_generator.size[0] / 2)
   move_up &= commanded_distance >= min_commanded_distance
 
   # Robots that walked less than half of their required distance go to

@@ -25,7 +25,6 @@ if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 
 
-
 class KickLevel(TypedDict):
   """KickCommandCfg fields set at this level. Each level sets all of them, so that moving down
   from a rolling level to a still one stops the ball rolling."""

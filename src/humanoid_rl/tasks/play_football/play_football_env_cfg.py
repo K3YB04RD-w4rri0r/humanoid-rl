@@ -71,9 +71,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   }
 
   observations = {
-    "actor": ObservationGroupCfg(
-      terms=actor_terms, concatenate_terms=True, enable_corruption=True, history_length=3
-    ),
+    "actor": ObservationGroupCfg(terms=actor_terms, concatenate_terms=True, enable_corruption=True, history_length=3),
     "critic": ObservationGroupCfg(
       terms=critic_terms, concatenate_terms=True, enable_corruption=False, history_length=3
     ),
@@ -170,12 +168,8 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     "self_collisions": RewardTermCfg(
       func=mdp.self_collision_cost, weight=-1.0, params={"sensor_name": "self_collision"}
     ),
-    "arm_ball_contact": RewardTermCfg(
-      func=mdp.contact_count, weight=-1.0, params={"sensor_name": "arm_ball_contact"}
-    ),
-    "leg_ball_contact": RewardTermCfg(
-      func=mdp.contact_count, weight=-1.0, params={"sensor_name": "leg_ball_contact"}
-    ),
+    "arm_ball_contact": RewardTermCfg(func=mdp.contact_count, weight=-1.0, params={"sensor_name": "arm_ball_contact"}),
+    "leg_ball_contact": RewardTermCfg(func=mdp.contact_count, weight=-1.0, params={"sensor_name": "leg_ball_contact"}),
     "foot_slip": RewardTermCfg(
       func=mdp.foot_slip,
       weight=-0.1,
@@ -187,9 +181,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       weight=-0.05,
       params={"asset_cfg": SceneEntityCfg("robot", body_names=())},  # Set per-robot.
     ),
-    "soft_landing": RewardTermCfg(
-      func=mdp.soft_landing, weight=-1e-5, params={"sensor_name": "feet_ground_contact"}
-    ),
+    "soft_landing": RewardTermCfg(func=mdp.soft_landing, weight=-1e-5, params={"sensor_name": "feet_ground_contact"}),
   }
 
   ##

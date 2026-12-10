@@ -16,7 +16,6 @@ if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
 
 
-
 def _to_base(env: ManagerBasedRlEnv, vec_w: torch.Tensor, robot_name: str) -> torch.Tensor:
   robot: Entity = env.scene[robot_name]
   return quat_apply_inverse(robot.data.root_link_quat_w, vec_w)

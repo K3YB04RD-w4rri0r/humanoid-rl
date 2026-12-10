@@ -140,7 +140,9 @@ def main() -> None:
     scored, pos = shot_test(model, data, speed, y)
     expected = abs(y) * 1.0 < GOAL_WIDTH / 2  # Aim point inside the posts.
     status = "ok" if scored == expected else "UNEXPECTED"
-    print(f"shot {speed} m/s towards y={y:+.1f} m -> goal={scored} (expected {expected}) {status}, ends at {np.round(pos, 2)}")
+    print(
+      f"shot {speed} m/s towards y={y:+.1f} m -> goal={scored} (expected {expected}) {status}, ends at {np.round(pos, 2)}"
+    )
 
 
 if __name__ == "__main__":

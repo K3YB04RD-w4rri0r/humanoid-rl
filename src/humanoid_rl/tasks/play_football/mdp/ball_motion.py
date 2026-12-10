@@ -24,9 +24,7 @@ GRAVITY = 9.81
 """m/s^2."""
 
 
-def rolling_deceleration(
-  rolling_friction: torch.Tensor, radius: float, inertia_ratio: float
-) -> torch.Tensor:
+def rolling_deceleration(rolling_friction: torch.Tensor, radius: float, inertia_ratio: float) -> torch.Tensor:
   """Deceleration of a ball rolling without slipping on flat ground, m/s^2.
 
   rolling_friction: MuJoCo's rolling friction coefficient (a length, m). inertia_ratio: I / (m r^2).

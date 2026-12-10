@@ -61,9 +61,7 @@ class GradLoggingPPO(PPO):
     if wandb is None or wandb.run is None:
       return
     updates_per_iteration = self.num_learning_epochs * self.num_mini_batches
-    wandb.watch(
-      list(self._nets.values()), log="gradients", log_freq=self.histogram_interval * updates_per_iteration
-    )
+    wandb.watch(list(self._nets.values()), log="gradients", log_freq=self.histogram_interval * updates_per_iteration)
 
   def update(self) -> dict[str, float]:
     if not self._watching:

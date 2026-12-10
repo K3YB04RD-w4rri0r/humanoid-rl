@@ -7,7 +7,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
-
 from mjlab.sensor import RayCastSensor
 
 if TYPE_CHECKING:
@@ -74,14 +73,10 @@ def fit_terrain_normal(
 _subsample_cache: dict[tuple[int, int, torch.device], torch.Tensor] = {}
 
 
-def _subsample_indices(
-  total: int, max_points: int, device: torch.device
-) -> torch.Tensor:
+def _subsample_indices(total: int, max_points: int, device: torch.device) -> torch.Tensor:
   key = (total, max_points, device)
   if key not in _subsample_cache:
-    _subsample_cache[key] = torch.linspace(
-      0, total - 1, max_points, device=device
-    ).long()
+    _subsample_cache[key] = torch.linspace(0, total - 1, max_points, device=device).long()
   return _subsample_cache[key]
 
 
@@ -104,9 +99,7 @@ def terrain_normal_from_sensors(
   for name in sensor_names:
     sensor = env.scene[name]
     if not isinstance(sensor, RayCastSensor):
-      raise TypeError(
-        f"Sensor '{name}' is {type(sensor).__name__}, expected RayCastSensor."
-      )
+      raise TypeError(f"Sensor '{name}' is {type(sensor).__name__}, expected RayCastSensor.")
 
     hit_pos = sensor.data.hit_pos_w
     valid = sensor.data.distances >= 0

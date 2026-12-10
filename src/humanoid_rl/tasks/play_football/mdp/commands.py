@@ -104,9 +104,7 @@ class KickCommand(CommandTerm):
     """Whole ball past the goal line, between the posts, under the crossbar."""
     ball_g = quat_apply_inverse(self.goal_quat_w, self.ball.data.root_link_pos_w - self.goal_pos_w)
     return (
-      (ball_g[:, 0] > GOAL_LINE_X + BALL_RADIUS)
-      & (ball_g[:, 1].abs() < GOAL_WIDTH / 2)
-      & (ball_g[:, 2] < GOAL_HEIGHT)
+      (ball_g[:, 0] > GOAL_LINE_X + BALL_RADIUS) & (ball_g[:, 1].abs() < GOAL_WIDTH / 2) & (ball_g[:, 2] < GOAL_HEIGHT)
     )
 
   def foot_struck_ball(self) -> torch.Tensor:
