@@ -33,7 +33,7 @@ def ball_lin_vel_b(env: ManagerBasedRlEnv, ball_name: str = "ball", robot_name: 
 
 
 def kick_target_pos_b(env: ManagerBasedRlEnv, command_name: str = "kick", robot_name: str = "robot") -> torch.Tensor:
-  """Aim point on the goal line relative to the robot root, base frame. Shape (num_envs, 3)."""
+  """Goal center (middle of the goal line) relative to the robot root, base frame. Shape (num_envs, 3)."""
   command: KickCommand = env.command_manager.get_term(command_name)
   robot: Entity = env.scene[robot_name]
-  return _to_base(env, command.target_pos_w - robot.data.root_link_pos_w, robot_name)
+  return _to_base(env, command.goal_pos_w - robot.data.root_link_pos_w, robot_name)

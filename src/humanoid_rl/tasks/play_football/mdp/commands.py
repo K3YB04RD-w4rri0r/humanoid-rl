@@ -1,10 +1,15 @@
 """Kick command: where the ball is, which way and how fast it must leave, where the goal is.
 
 Joga-style objective: the policy is commanded a ball velocity v_cmd (horizontal), not a goal.
-At each reset this command places the ball in front of the robot, samples v_cmd, and places
-the goal on the line of v_cmd at a distance the ball can reach at that speed, so a goal
-scored means the right direction and the right speed. Placing the goal from v_cmd (rather
-than the reverse) keeps the goal reachable while the curriculum still asks for slow kicks.
+At each reset this command places the ball in front of the robot, samples a shot direction and
+speed, and places the goal on that line at a distance the ball can reach at that speed, so a
+goal scored means the right direction and the right speed. Placing the goal from the speed
+(rather than the reverse) keeps the goal reachable while the curriculum still asks for slow
+kicks.
+
+Then, until the strike, v_cmd points from the ball center to the goal center at the sampled
+speed, recomputed every step: the ball may move before it is struck. It is frozen at the
+strike, so that the kick is judged against the direction the ball had to take when struck.
 
 The robot is reset at its environment origin facing +x; the shot direction is randomized
 instead of the robot heading, which is equivalent on flat ground since every observation is
@@ -46,12 +51,12 @@ class KickCommand(CommandTerm):
 
     n, device = self.num_envs, self.device
     self.vel_cmd_w = torch.zeros(n, 3, device=device)
-    """Commanded ball velocity, world frame (z = 0)."""
+    """Commanded ball velocity, world frame (z = 0): speed towards the goal center."""
+    self.speed = torch.zeros(n, device=device)
+    """Commanded ball speed, sampled per episode."""
     self.goal_pos_w = torch.zeros(n, 3, device=device)
     """Middle of the goal line, on the ground."""
     self.goal_quat_w = torch.zeros(n, 4, device=device)
-    self.target_pos_w = torch.zeros(n, 3, device=device)
-    """Point on the goal line that v_cmd aims at."""
     self.scored = torch.zeros(n, dtype=torch.bool, device=device)
     """Latched once the whole ball is in the goal during this episode."""
     self.scored_now = torch.zeros(n, dtype=torch.bool, device=device)
@@ -124,30 +129,25 @@ class KickCommand(CommandTerm):
     self.ball.write_root_link_pose_to_sim(torch.cat((ball_pos, ball_quat), dim=-1), env_ids=env_ids)
     self.ball.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=device), env_ids=env_ids)
 
-    # Commanded ball velocity: direction around the robot's forward axis, speed from the curriculum.
+    # Shot direction around the robot's forward axis, speed from the curriculum.
     angle = sample_uniform(-cfg.max_shot_angle, cfg.max_shot_angle, (n,), device=device)
     speed = sample_uniform(*cfg.speed_range, (n,), device=device)
     direction = torch.stack((torch.cos(angle), torch.sin(angle), zeros), dim=-1)
-    self.vel_cmd_w[env_ids] = speed.unsqueeze(-1) * direction
 
     # Goal facing the ball, its line crossed by the shot where the ball still rolls: the ball
     # center must travel the distance to the line, plus the post depth and a radius to be in.
     reach = ROLL_DISTANCE_PER_SPEED_SQ * speed**2
     fraction = sample_uniform(*cfg.goal_reach_fraction, (n,), device=device)
     distance = torch.clamp(fraction * reach - (GOAL_LINE_X + BALL_RADIUS), *cfg.goal_distance_clip)
-    target = ball_pos + distance.unsqueeze(-1) * direction
-    target[:, 2] = origins[:, 2]
-    # Aim point anywhere on the goal line, at least post_margin from the posts.
-    half_span = GOAL_WIDTH / 2 - cfg.post_margin
-    offset = sample_uniform(-half_span, half_span, (n,), device=device)
-    lateral = torch.stack((-torch.sin(angle), torch.cos(angle), zeros), dim=-1)
-    goal_pos = target - offset.unsqueeze(-1) * lateral
+    goal_pos = ball_pos + distance.unsqueeze(-1) * direction
+    goal_pos[:, 2] = origins[:, 2]
     goal_quat = quat_from_euler_xyz(zeros, zeros, angle)
     self.goal.write_mocap_pose_to_sim(torch.cat((goal_pos, goal_quat), dim=-1), env_ids=env_ids)
 
     self.goal_pos_w[env_ids] = goal_pos
     self.goal_quat_w[env_ids] = goal_quat
-    self.target_pos_w[env_ids] = target
+    self.speed[env_ids] = speed
+    self.vel_cmd_w[env_ids] = speed.unsqueeze(-1) * direction
     self.scored[env_ids] = False
     self.scored_now[env_ids] = False
     self.kicked[env_ids] = False
@@ -156,7 +156,12 @@ class KickCommand(CommandTerm):
     self.metrics["goal_distance"][env_ids] = distance
 
   def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
-    del env_ids  # Constant within an episode.
+    del env_ids  # Every environment: those just reset start with their ball at rest.
+    to_goal = self.goal_pos_w - self.ball.data.root_link_pos_w
+    to_goal[:, 2] = 0.0
+    direction = to_goal / torch.clamp(torch.norm(to_goal, dim=-1, keepdim=True), min=1e-6)
+    aiming = self.before_kick.unsqueeze(-1)
+    self.vel_cmd_w = torch.where(aiming, self.speed.unsqueeze(-1) * direction, self.vel_cmd_w)
 
   def _debug_vis_impl(self, visualizer: DebugVisualizer) -> None:
     for batch in visualizer.get_env_indices(self.num_envs):
@@ -169,7 +174,7 @@ class KickCommand(CommandTerm):
         label=f"kick_command_{batch}",
       )
       visualizer.add_sphere(
-        center=self.target_pos_w[batch].cpu().numpy(),
+        center=self.goal_pos_w[batch].cpu().numpy(),
         radius=0.05,
         color=(1.0, 0.5, 0.0, 1.0),
         label=f"kick_target_{batch}",
@@ -199,8 +204,6 @@ class KickCommandCfg(CommandTermCfg):
   1 so that the ball still reaches it when the ball friction is randomized."""
   goal_distance_clip: tuple[float, float] = (0.1, 4.0)
   """m, ball to goal line. At the slowest commands the goal line is just past the ball."""
-  post_margin: float = 0.2
-  """m, aim point at least this far from the inner face of the posts."""
   kick_force_threshold: float = 10.0
   """N, foot-ball contact force that marks the strike. A 3 m/s strike on the 0.2 kg ball,
   about 10 ms long, pushes about 60 N; a foot brushing the ball pushes much less."""
