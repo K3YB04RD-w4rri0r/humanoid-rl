@@ -196,21 +196,47 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   # Curriculum
   ##
 
-  # Ball start distance grows from a kick in place (0.3-0.6 m: one leg swing reaches it) to
-  # walking about 3 m to the ball; commanded speeds grow with it, as the goal distance
-  # follows the speed (KickCommand).
+  # Still ball first: its distance grows from a kick in place (0.3-0.6 m: one leg swing
+  # reaches it) to walking about 3 m to the ball; commanded speeds grow with it, as the goal
+  # distance follows the speed (KickCommand). Then the ball rolls through the meeting point:
+  # first slowly and towards the goal (the robot follows it), nearby; then faster, across the
+  # shot and from ahead, as far. Arrival speeds start at 0 (a ball that stops at the meeting
+  # point) at every rolling level.
+  def still(distance_max: float, speed: tuple[float, float]) -> mdp.KickLevel:
+    return {
+      "ball_distance_range": (0.3, distance_max),
+      "speed_range": speed,
+      "ball_rolls": False,
+      "ball_heading_max": 0.0,
+      "ball_arrival_speed_range": (0.0, 0.0),
+    }
+
+  def rolling(distance_max: float, heading_max_deg: float, arrival_speed_max: float) -> mdp.KickLevel:
+    return {
+      "ball_distance_range": (0.3, distance_max),
+      "speed_range": (3.0, 6.0),
+      "ball_rolls": True,
+      "ball_heading_max": math.radians(heading_max_deg),
+      "ball_arrival_speed_range": (0.0, arrival_speed_max),
+    }
+
   curriculum = {
     "kick_levels": CurriculumTermCfg(
       func=mdp.kick_curriculum,
       params={
         "command_name": "kick",
         "levels": [
-          {"ball_distance_range": (0.3, 0.6), "speed_range": (1.5, 2.5)},
-          {"ball_distance_range": (0.3, 0.8), "speed_range": (1.5, 3.0)},
-          {"ball_distance_range": (0.3, 1.2), "speed_range": (2.0, 3.5)},
-          {"ball_distance_range": (0.3, 1.8), "speed_range": (2.0, 4.0)},
-          {"ball_distance_range": (0.3, 2.4), "speed_range": (2.5, 5.0)},
-          {"ball_distance_range": (0.3, 3.0), "speed_range": (3.0, 6.0)},
+          still(0.6, (1.5, 2.5)),
+          still(0.8, (1.5, 3.0)),
+          still(1.2, (2.0, 3.5)),
+          still(1.8, (2.0, 4.0)),
+          still(2.4, (2.5, 5.0)),
+          still(3.0, (3.0, 6.0)),
+          rolling(1.5, 30.0, 0.5),
+          rolling(2.0, 60.0, 1.0),
+          rolling(2.5, 90.0, 1.5),
+          rolling(3.0, 120.0, 1.5),
+          rolling(3.0, 150.0, 2.0),
         ],
         "promote_above": 0.6,
         "demote_below": 0.2,
@@ -279,5 +305,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       ),
     ),
     decimation=4,  # 50 Hz policy.
-    episode_length_s=6.0,  # Room to walk about 3 m to the ball at the last level.
+    # Room for a ball rolling to a meeting point 3 m away, which arrives up to 4.5 s in
+    # (KickCommandCfg), then the shot.
+    episode_length_s=7.0,
   )

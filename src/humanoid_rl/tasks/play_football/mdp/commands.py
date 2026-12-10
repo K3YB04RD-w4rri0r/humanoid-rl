@@ -7,6 +7,11 @@ goal scored means the right direction and the right speed. Placing the goal from
 (rather than the reverse) keeps the goal reachable while the curriculum still asks for slow
 kicks.
 
+The ball either waits at a point in front of the robot or, once the curriculum sets
+ball_rolls, rolls through that point (the meeting point, see ball_motion.py): the goal is
+placed from it, and only a goal after a strike counts, since a rolling ball could roll in by
+itself.
+
 Then, until the strike, v_cmd points from the ball center to the goal center at the sampled
 speed, recomputed every step: the ball may move before it is struck. It is frozen at the
 strike, so that the kick is judged against the direction the ball had to take when struck.
@@ -28,7 +33,9 @@ from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
 from mjlab.sensor import ContactSensor
 from mjlab.utils.lab_api.math import quat_apply_inverse, quat_from_euler_xyz, sample_uniform, yaw_quat
 
-from humanoid_rl.assets.football import BALL_RADIUS, GOAL_HEIGHT, GOAL_LINE_X, GOAL_WIDTH
+from humanoid_rl.assets.football import BALL_INERTIA_RATIO, BALL_RADIUS, GOAL_HEIGHT, GOAL_LINE_X, GOAL_WIDTH
+
+from .ball_motion import plan_launch, rolling_deceleration
 
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
@@ -57,8 +64,10 @@ class KickCommand(CommandTerm):
     self.goal_pos_w = torch.zeros(n, 3, device=device)
     """Middle of the goal line, on the ground."""
     self.goal_quat_w = torch.zeros(n, 4, device=device)
+    self.meeting_pos_w = torch.zeros(n, 3, device=device)
+    """Where the ball waits, or rolls through (ball_rolls), for the robot to strike it."""
     self.scored = torch.zeros(n, dtype=torch.bool, device=device)
-    """Latched once the whole ball is in the goal during this episode."""
+    """Latched once the whole ball is in the goal after the strike during this episode."""
     self.scored_now = torch.zeros(n, dtype=torch.bool, device=device)
     """True on the step the goal is scored."""
     self.kicked = torch.zeros(n, dtype=torch.bool, device=device)
@@ -109,7 +118,7 @@ class KickCommand(CommandTerm):
     # previous step (one step late, 20 ms).
     self.steps_since_kick += self.kicked.long()
     self.kicked |= self.foot_struck_ball()
-    in_goal = self.ball_in_goal()
+    in_goal = self.ball_in_goal() & self.kicked
     self.scored_now = in_goal & ~self.scored
     self.scored |= in_goal
     self.metrics["goal_scored"] = self.scored.float()
@@ -121,14 +130,10 @@ class KickCommand(CommandTerm):
     origins = self._env.scene.env_origins[env_ids]
     zeros = torch.zeros(n, device=device)
 
-    # Ball in front of the robot, on the ground, at rest.
-    ball_x = sample_uniform(*cfg.ball_distance_range, (n,), device=device)
-    ball_y = sample_uniform(*cfg.ball_lateral_range, (n,), device=device)
-    ball_pos = torch.stack((ball_x, ball_y, torch.full_like(ball_x, BALL_RADIUS)), dim=-1) + origins
-    ball_quat = quat_from_euler_xyz(zeros, zeros, zeros)
-    self.ball.write_root_link_pose_to_sim(torch.cat((ball_pos, ball_quat), dim=-1), env_ids=env_ids)
-    self.ball.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=device), env_ids=env_ids)
-
+    # Meeting point in front of the robot, on the ground: where the ball waits, or rolls through.
+    meet_x = sample_uniform(*cfg.ball_distance_range, (n,), device=device)
+    meet_y = sample_uniform(*cfg.ball_lateral_range, (n,), device=device)
+    meeting = torch.stack((meet_x, meet_y, torch.full_like(meet_x, BALL_RADIUS)), dim=-1) + origins
     # Shot direction around the robot's forward axis, speed from the curriculum.
     angle = sample_uniform(-cfg.max_shot_angle, cfg.max_shot_angle, (n,), device=device)
     speed = sample_uniform(*cfg.speed_range, (n,), device=device)
@@ -139,10 +144,19 @@ class KickCommand(CommandTerm):
     reach = ROLL_DISTANCE_PER_SPEED_SQ * speed**2
     fraction = sample_uniform(*cfg.goal_reach_fraction, (n,), device=device)
     distance = torch.clamp(fraction * reach - (GOAL_LINE_X + BALL_RADIUS), *cfg.goal_distance_clip)
-    goal_pos = ball_pos + distance.unsqueeze(-1) * direction
+    goal_pos = meeting + distance.unsqueeze(-1) * direction
     goal_pos[:, 2] = origins[:, 2]
     goal_quat = quat_from_euler_xyz(zeros, zeros, angle)
     self.goal.write_mocap_pose_to_sim(torch.cat((goal_pos, goal_quat), dim=-1), env_ids=env_ids)
+
+    if cfg.ball_rolls:
+      ball_pos, ball_vel = self._launch_through(env_ids, meeting, angle, goal_pos)
+    else:
+      ball_pos, ball_vel = meeting, torch.zeros(n, 6, device=device)
+    ball_quat = quat_from_euler_xyz(zeros, zeros, zeros)
+    self.ball.write_root_link_pose_to_sim(torch.cat((ball_pos, ball_quat), dim=-1), env_ids=env_ids)
+    self.ball.write_root_link_velocity_to_sim(ball_vel, env_ids=env_ids)
+    self.meeting_pos_w[env_ids] = meeting
 
     self.goal_pos_w[env_ids] = goal_pos
     self.goal_quat_w[env_ids] = goal_quat
@@ -155,8 +169,33 @@ class KickCommand(CommandTerm):
     self.metrics["commanded_speed"][env_ids] = speed
     self.metrics["goal_distance"][env_ids] = distance
 
+  def _launch_through(
+    self, env_ids: torch.Tensor, meeting: torch.Tensor, shot_angle: torch.Tensor, goal_pos: torch.Tensor
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    """Ball start position and (linear, angular) velocity, world frame, rolling through meeting."""
+    n, device, cfg = len(env_ids), self.device, self.cfg
+    robot_pos = self._env.scene.env_origins[env_ids]  # The robot starts there, facing +x.
+    to_robot = robot_pos - meeting
+    # Direction of travel around the shot direction: 0 rolls towards the goal (from the robot's
+    # side), pi/2 across, beyond from the goal's side (around the goal, kept out below).
+    heading = shot_angle + sample_uniform(-cfg.ball_heading_max, cfg.ball_heading_max, (n,), device=device)
+    arrival_speed = sample_uniform(*cfg.ball_arrival_speed_range, (n,), device=device)
+    # Leave the robot time to get there: its approach time, plus some slack.
+    reach_time = cfg.robot_reaction_time + torch.norm(to_robot[:, :2], dim=-1) / cfg.robot_approach_speed
+    arrival_time = reach_time + sample_uniform(*cfg.ball_arrival_slack_range, (n,), device=device)
+    # Rolling friction as randomized for this episode (the reset events run before this).
+    friction = self._env.sim.model.geom_friction
+    geom = self.ball.indexing.geom_ids[0]
+    mu_roll = friction[env_ids, geom, 2] if friction.ndim == 3 else friction[geom, 2].expand(n)
+    deceleration = rolling_deceleration(mu_roll, BALL_RADIUS, BALL_INERTIA_RATIO)
+    keep_out = ((robot_pos, cfg.robot_clearance), (goal_pos, GOAL_WIDTH / 2 + cfg.goal_clearance))
+    pos, lin_vel, ang_vel = plan_launch(
+      meeting, heading, arrival_speed, arrival_time, deceleration, BALL_RADIUS, keep_out
+    )
+    return pos, torch.cat((lin_vel, ang_vel), dim=-1)
+
   def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
-    del env_ids  # Every environment: those just reset start with their ball at rest.
+    del env_ids  # Every environment.
     to_goal = self.goal_pos_w - self.ball.data.root_link_pos_w
     to_goal[:, 2] = 0.0
     direction = to_goal / torch.clamp(torch.norm(to_goal, dim=-1, keepdim=True), min=1e-6)
@@ -172,6 +211,12 @@ class KickCommand(CommandTerm):
         color=(0.1, 0.4, 1.0, 1.0),
         width=0.015,
         label=f"kick_command_{batch}",
+      )
+      visualizer.add_sphere(
+        center=self.meeting_pos_w[batch].cpu().numpy(),
+        radius=0.03,
+        color=(0.2, 0.9, 0.2, 1.0),
+        label=f"meeting_point_{batch}",
       )
       visualizer.add_sphere(
         center=self.goal_pos_w[batch].cpu().numpy(),
@@ -192,9 +237,29 @@ class KickCommandCfg(CommandTermCfg):
   """Sampled once per episode, at reset."""
 
   ball_distance_range: tuple[float, float] = (0.3, 0.6)
-  """m, ball ahead of the robot origin. Widened by the curriculum."""
+  """m, meeting point ahead of the robot origin. Widened by the curriculum."""
   ball_lateral_range: tuple[float, float] = (-0.15, 0.15)
-  """m, ball to the side of the robot."""
+  """m, meeting point to the side of the robot."""
+  ball_rolls: bool = False
+  """The ball rolls through the meeting point instead of waiting there. Set by the curriculum."""
+  ball_heading_max: float = 0.0
+  """rad, rolling ball's direction of travel at the meeting point, around the shot direction:
+  0 rolls towards the goal, pi/2 across the shot. Widened by the curriculum. Not around the
+  direction to the robot: the goal stands ahead, so a ball rolling at the robot would come
+  through it."""
+  ball_arrival_speed_range: tuple[float, float] = (0.0, 0.0)
+  """m/s, rolling ball's speed at the meeting point (0: it stops there). Set by the curriculum."""
+  ball_arrival_slack_range: tuple[float, float] = (0.0, 1.5)
+  """s, rolling ball's arrival time at the meeting point beyond the robot's approach time."""
+  robot_approach_speed: float = 1.2
+  """m/s, for the approach time. The trained static kicker covers about 2 m/s; kept below."""
+  robot_reaction_time: float = 0.5
+  """s, added to the approach time (the static kicker strikes about 0.4 s plus its walk)."""
+  robot_clearance: float = 0.25
+  """m, a rolling ball's path keeps this far from the robot origin before the meeting point,
+  which must itself be further."""
+  goal_clearance: float = 0.15
+  """m, a rolling ball's path keeps this far beyond the goal's half width from its center."""
   speed_range: tuple[float, float] = (1.5, 2.5)
   """m/s, commanded ball speed. Widened by the curriculum."""
   max_shot_angle: float = math.radians(30.0)

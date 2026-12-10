@@ -20,6 +20,8 @@ BALL_RADIUS = 0.073
 """m. FIFA size 1: circumference about 46 cm."""
 BALL_MASS = 0.2
 """kg."""
+BALL_INERTIA_RATIO = 2.0 / 3.0
+"""I / (m r^2): a hollow shell (a solid sphere, MuJoCo's default from the geom, is 2/5)."""
 
 # Joga Table VIII nominal values (ball-ground contact). The ball has contact priority, so these
 # are used as is in every ball contact instead of being mixed with the other geom's values.
@@ -36,8 +38,7 @@ def get_ball_spec() -> mujoco.MjSpec:
   spec = mujoco.MjSpec()
   body = spec.worldbody.add_body(name="ball")
   body.add_freejoint(name="ball_joint")
-  # Hollow shell, I = 2/3 m r^2 (a solid sphere, MuJoCo's default from the geom, is 2/5 m r^2).
-  inertia = 2.0 / 3.0 * BALL_MASS * BALL_RADIUS**2
+  inertia = BALL_INERTIA_RATIO * BALL_MASS * BALL_RADIUS**2
   body.explicitinertial = True
   body.mass = BALL_MASS
   body.inertia = (inertia, inertia, inertia)
