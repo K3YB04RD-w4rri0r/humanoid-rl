@@ -22,7 +22,6 @@ from mjlab.managers.termination_manager import TerminationTermCfg
 from mjlab.scene import SceneCfg
 from mjlab.sim import MujocoCfg, SimulationCfg
 from mjlab.terrains import TerrainEntityCfg
-from mjlab.utils.noise import GaussianNoiseCfg as Gnoise
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from mjlab.viewer import ViewerConfig
 
@@ -49,14 +48,23 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     "joint_vel": ObservationTermCfg(func=mdp.joint_vel_rel, noise=Unoise(n_min=-1.5, n_max=1.5)),
     "actions": ObservationTermCfg(func=mdp.last_action),
     "kick_command": ObservationTermCfg(func=mdp.generated_commands, params={"command_name": "kick"}),
-    # Stand-in for a camera: the true ball position plus Gaussian noise (Joga's DR baseline
-    # used 0.12 m for a perception pipeline; 3 cm keeps the task learnable without one).
-    "ball_pos": ObservationTermCfg(func=mdp.ball_pos_b, noise=Gnoise(std=0.03)),
+    # Stand-in for a camera and its tracker: noisy ball positions through a Kalman filter, which
+    # gives the ball velocity too (mdp.ball_estimate). Joga's DR baseline used 0.12 m of noise
+    # for a perception pipeline; 3 cm keeps the task learnable without one. accel_noise_density
+    # tuned on synthetic rolls and kicks: about 0.17 m/s of velocity error on a rolling ball, and
+    # 0.26 s to follow a 3 m/s strike (higher values follow faster but are noisier).
+    "ball_estimate": ObservationTermCfg(
+      func=mdp.ball_estimate,
+      params={"measurement_std": 0.03, "accel_noise_density": 1.0, "initial_velocity_std": 2.0},
+    ),
   }
 
-  # The critic sees the same terms without noise, plus privileged state.
+  # The critic sees the same terms without noise, the true ball position instead of the
+  # estimate (same layout as before the estimate, so older critics still load), plus
+  # privileged state.
   critic_terms = {
-    **actor_terms,
+    **{name: term for name, term in actor_terms.items() if name != "ball_estimate"},
+    "ball_pos": ObservationTermCfg(func=mdp.ball_pos_b),
     "base_lin_vel": ObservationTermCfg(func=mdp.base_lin_vel),
     "ball_lin_vel": ObservationTermCfg(func=mdp.ball_lin_vel_b),
     "kick_target": ObservationTermCfg(func=mdp.kick_target_pos_b),
