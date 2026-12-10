@@ -73,9 +73,12 @@ class KickCommand(CommandTerm):
     self.kicked = torch.zeros(n, dtype=torch.bool, device=device)
     """Latched once a foot first pushes the ball harder than kick_force_threshold (the strike)."""
     self.steps_since_kick = torch.zeros(n, dtype=torch.long, device=device)
+    self.kick_quality = torch.zeros(n, device=device)
+    """Best exit_velocity_match() of the kick window, latched: how well the ball was struck."""
 
     self.metrics["goal_scored"] = torch.zeros(n, device=device)
     self.metrics["kicked"] = torch.zeros(n, device=device)
+    self.metrics["kick_quality"] = torch.zeros(n, device=device)
     self.metrics["commanded_speed"] = torch.zeros(n, device=device)
     self.metrics["goal_distance"] = torch.zeros(n, device=device)
 
@@ -113,16 +116,25 @@ class KickCommand(CommandTerm):
     """Joga's I_win: 1 during the short window after the strike, where the kick is judged."""
     return self.kicked & (self.steps_since_kick <= self.cfg.kick_window_steps)
 
+  def exit_velocity_match(self, z_weight: float = 0.0) -> torch.Tensor:
+    """exp(-|v_ball,xy - v_cmd|^2 - z_weight v_ball,z^2): 1 when the ball moves as commanded."""
+    vel = self.ball.data.root_link_lin_vel_w
+    error = torch.sum(torch.square(vel[:, :2] - self.vel_cmd_w[:, :2]), dim=-1)
+    return torch.exp(-error - z_weight * torch.square(vel[:, 2]))
+
   def _update_metrics(self) -> None:
     # Runs once per policy step, after the rewards: rewards see the kick state of the
     # previous step (one step late, 20 ms).
     self.steps_since_kick += self.kicked.long()
     self.kicked |= self.foot_struck_ball()
+    window_match = torch.where(self.in_kick_window, self.exit_velocity_match(), 0.0)
+    self.kick_quality = torch.maximum(self.kick_quality, window_match)
     in_goal = self.ball_in_goal() & self.kicked
     self.scored_now = in_goal & ~self.scored
     self.scored |= in_goal
     self.metrics["goal_scored"] = self.scored.float()
     self.metrics["kicked"] = self.kicked.float()
+    self.metrics["kick_quality"] = self.kick_quality
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
     n, device = len(env_ids), self.device
@@ -166,6 +178,7 @@ class KickCommand(CommandTerm):
     self.scored_now[env_ids] = False
     self.kicked[env_ids] = False
     self.steps_since_kick[env_ids] = 0
+    self.kick_quality[env_ids] = 0.0
     self.metrics["commanded_speed"][env_ids] = speed
     self.metrics["goal_distance"][env_ids] = distance
 

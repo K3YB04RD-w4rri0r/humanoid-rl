@@ -37,9 +37,7 @@ def _ball_in_yaw_frame(env: ManagerBasedRlEnv, command: KickCommand) -> torch.Te
 def ball_exit_velocity(env: ManagerBasedRlEnv, command_name: str, z_weight: float = 0.0) -> torch.Tensor:
   """I_win exp(-|v_ball,xy - v_cmd|^2 - z_weight v_ball,z^2). z_weight > 0 penalizes loft (passes)."""
   command = _kick(env, command_name)
-  vel = command.ball.data.root_link_lin_vel_w
-  error = torch.sum(torch.square(vel[:, :2] - command.vel_cmd_w[:, :2]), dim=-1)
-  return command.in_kick_window.float() * torch.exp(-error - z_weight * torch.square(vel[:, 2]))
+  return command.in_kick_window.float() * command.exit_velocity_match(z_weight)
 
 
 def ball_in_strike_zone(
@@ -61,10 +59,15 @@ def face_ball(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
 
 
 def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-  """(1 - I_pre) exp(-2 |v_base,xy|): stay in place once the ball is gone."""
+  """(1 - I_pre) q exp(-2 |v_base,xy|): stay in place once the ball is gone.
+
+  Not in Joga: scaled by q, the kick quality (best ball velocity match of the kick window).
+  Unscaled, it paid up to about 600 per episode against 90 for a perfect strike, whatever the
+  strike: once the ball rolled, touching or blocking it and then freezing beat shooting.
+  """
   command = _kick(env, command_name)
   speed = torch.norm(command.robot.data.root_link_lin_vel_w[:, :2], dim=-1)
-  return command.kicked.float() * torch.exp(-2.0 * speed)
+  return command.kicked.float() * command.kick_quality * torch.exp(-2.0 * speed)
 
 
 def time_to_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
