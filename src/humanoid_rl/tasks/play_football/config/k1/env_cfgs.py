@@ -117,6 +117,9 @@ def booster_k1_play_football_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
 
   if play:
     cfg.observations["actor"].enable_corruption = False
+    # Each environment is its own MuJoCo world: the spacing only places them for display. A scene
+    # spans the goal (up to about 7 m ahead) and the rolling ball's start: space them apart.
+    cfg.scene.env_spacing = 12.0
     # The curriculum level is not saved in checkpoints and would restart at level 0 (ball within
     # 0.6 m), never promoting with a few play environments: show the hardest level instead.
     hardest = cfg.curriculum.pop("kick_levels").params["levels"][-1]
