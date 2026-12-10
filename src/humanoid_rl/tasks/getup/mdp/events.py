@@ -59,9 +59,7 @@ def reset_fallen_or_standing(
   # Sample fall mask and store it so the action term can skip settle for standing envs.
   fall_mask = torch.rand(n, device=env.device) < fall_probability
   if "settle_mask" not in env.extras:
-    env.extras["settle_mask"] = torch.zeros(
-      env.num_envs, device=env.device, dtype=torch.bool
-    )
+    env.extras["settle_mask"] = torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
   env.extras["settle_mask"][env_ids] = fall_mask
 
   # Root state.
@@ -74,9 +72,7 @@ def reset_fallen_or_standing(
   fallen_positions = env.scene.env_origins[env_ids].clone()
   fallen_positions[:, 2] += fall_height
 
-  fallen_velocities = sample_uniform(
-    -velocity_range, velocity_range, (n, 6), env.device
-  )
+  fallen_velocities = sample_uniform(-velocity_range, velocity_range, (n, 6), env.device)
 
   # Standing: default state offset to env origin with a small z bump to avoid ground
   # penetration.
@@ -88,22 +84,16 @@ def reset_fallen_or_standing(
   orientations = torch.where(mask, random_quat, root_states[:, 3:7])
   velocities = torch.where(mask, fallen_velocities, root_states[:, 7:13])
 
-  asset.write_root_link_pose_to_sim(
-    torch.cat([positions, orientations], dim=-1), env_ids=env_ids
-  )
+  asset.write_root_link_pose_to_sim(torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
   asset.write_root_link_velocity_to_sim(velocities, env_ids=env_ids)
 
   # Joint state.
   # MJLab stores invariant limits once, while per-world variants may expose
   # one row per environment. Support both layouts.
   joint_limits = (
-    soft_joint_pos_limits.expand(n, -1, -1)
-    if soft_joint_pos_limits.shape[0] == 1
-    else soft_joint_pos_limits[env_ids]
+    soft_joint_pos_limits.expand(n, -1, -1) if soft_joint_pos_limits.shape[0] == 1 else soft_joint_pos_limits[env_ids]
   )
-  random_joint_pos = sample_uniform(
-    joint_limits[..., 0], joint_limits[..., 1], joint_limits[..., 0].shape, env.device
-  )
+  random_joint_pos = sample_uniform(joint_limits[..., 0], joint_limits[..., 1], joint_limits[..., 0].shape, env.device)
 
   joint_pos = torch.where(mask, random_joint_pos, default_joint_pos[env_ids].clone())
   joint_vel = torch.where(

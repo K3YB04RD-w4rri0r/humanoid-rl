@@ -1,0 +1,19 @@
+# Install once: uv run pre-commit install. Then every commit lints, formats and type checks.
+# Run on everything: uv run pre-commit run --all-files.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.4  # Same as the ruff pinned in pyproject.toml's dev group.
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+  - repo: local
+    hooks:
+      # ty needs the project's dependencies to resolve imports: it runs in the uv environment.
+      # --no-sync: the conflicting cpu/cu130 extras mean a plain uv run could re-sync it.
+      - id: ty
+        name: ty check
+        entry: uv run --no-sync ty check
+        language: system
+        types: [python]
+        pass_filenames: false  # Type errors cross files: check the whole project.

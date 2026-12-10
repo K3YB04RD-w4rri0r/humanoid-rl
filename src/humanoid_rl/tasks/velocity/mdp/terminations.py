@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
-
 from mjlab.entity import Entity
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
@@ -89,9 +88,7 @@ def terrain_edge_reached(
     return torch.zeros(env.num_envs, device=env.device, dtype=torch.bool)
 
   asset: Entity = env.scene[asset_cfg.name]
-  displacement = (
-    asset.data.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]
-  ).abs()
+  displacement = (asset.data.root_link_pos_w[:, :2] - env.scene.env_origins[:, :2]).abs()
 
   half_x = terrain_generator.size[0] / 2.0 * threshold_fraction
   half_y = terrain_generator.size[1] / 2.0 * threshold_fraction

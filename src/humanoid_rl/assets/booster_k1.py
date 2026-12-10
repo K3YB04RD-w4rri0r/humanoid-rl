@@ -102,7 +102,9 @@ K1_ACTUATORS = (
   # Parallel-linkage ankle, modelled as serial pitch and roll joints.
   _actuator((".*_ankle_pitch_joint",), E4310, 4.0, 1.5, armature_scale=1.4),
   _actuator((".*_ankle_roll_joint",), E4310, 4.0, 1.5, armature_scale=0.4),
-  _actuator((".*_shoulder_pitch_joint", ".*_shoulder_roll_joint", ".*_elbow_pitch_joint", ".*_elbow_yaw_joint"), R14, 10.0, 2.0),
+  _actuator(
+    (".*_shoulder_pitch_joint", ".*_shoulder_roll_joint", ".*_elbow_pitch_joint", ".*_elbow_yaw_joint"), R14, 10.0, 2.0
+  ),
   _actuator((".*head.*",), HT4438, 10.0, 2.0),
 )
 

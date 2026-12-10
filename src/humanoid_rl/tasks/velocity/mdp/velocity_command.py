@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
-
 from mjlab.entity import Entity
 from mjlab.managers.command_manager import CommandTerm, CommandTermCfg
 from mjlab.utils.lab_api.math import (
@@ -19,7 +18,6 @@ from mjlab.utils.lab_api.math import (
 
 if TYPE_CHECKING:
   import viser
-
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
   from mjlab.viewer.debug_visualizer import DebugVisualizer
 
@@ -41,9 +39,7 @@ class UniformVelocityCommand(CommandTerm):
     self.vel_command_w = torch.zeros(self.num_envs, 3, device=self.device)
     self.heading_target = torch.zeros(self.num_envs, device=self.device)
     self.heading_error = torch.zeros(self.num_envs, device=self.device)
-    self.is_heading_env = torch.zeros(
-      self.num_envs, dtype=torch.bool, device=self.device
-    )
+    self.is_heading_env = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
     self.is_standing_env = torch.zeros_like(self.is_heading_env)
     self.is_world_env = torch.zeros_like(self.is_heading_env)
     self.is_forward_env = torch.zeros_like(self.is_heading_env)
@@ -68,14 +64,10 @@ class UniformVelocityCommand(CommandTerm):
     max_command_time = self.cfg.resampling_time_range[1]
     max_command_step = max_command_time / self._env.step_dt
     self.metrics["error_vel_xy"] += (
-      torch.norm(
-        self.vel_command_b[:, :2] - self.robot.data.root_link_lin_vel_b[:, :2], dim=-1
-      )
-      / max_command_step
+      torch.norm(self.vel_command_b[:, :2] - self.robot.data.root_link_lin_vel_b[:, :2], dim=-1) / max_command_step
     )
     self.metrics["error_vel_yaw"] += (
-      torch.abs(self.vel_command_b[:, 2] - self.robot.data.root_link_ang_vel_b[:, 2])
-      / max_command_step
+      torch.abs(self.vel_command_b[:, 2] - self.robot.data.root_link_ang_vel_b[:, 2]) / max_command_step
     )
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
@@ -98,18 +90,14 @@ class UniformVelocityCommand(CommandTerm):
     self.is_forward_env[env_ids] = r.uniform_(0.0, 1.0) <= self.cfg.rel_forward_envs
     fwd_ids = env_ids[self.is_forward_env[env_ids]]
     if len(fwd_ids) > 0:
-      self.vel_command_b[fwd_ids, 0] = (
-        self.vel_command_b[fwd_ids, 0].abs().clamp(min=0.3)
-      )
+      self.vel_command_b[fwd_ids, 0] = self.vel_command_b[fwd_ids, 0].abs().clamp(min=0.3)
       self.vel_command_b[fwd_ids, 1] = 0.0
       self.vel_command_b[fwd_ids, 2] = 0.0
       # Heading and world-frame envs rewrite vel_command_b every step.
       self.is_heading_env[fwd_ids] = False
       self.is_world_env[fwd_ids] = False
 
-  def _integrate_command(
-    self, dt: float | torch.Tensor, env_ids: torch.Tensor | None
-  ) -> None:
+  def _integrate_command(self, dt: float | torch.Tensor, env_ids: torch.Tensor | None) -> None:
     # Rotating by the actual heading keeps heading and world-frame envs exact.
     heading = self.robot.data.heading_w
     cos_h, sin_h = torch.cos(heading), torch.sin(heading)
@@ -147,9 +135,7 @@ class UniformVelocityCommand(CommandTerm):
     del env_ids
     self._resolve_command(self.robot.data.heading_w)
 
-  def _resolve_command(
-    self, heading_w: torch.Tensor, env_ids: torch.Tensor | None = None
-  ) -> None:
+  def _resolve_command(self, heading_w: torch.Tensor, env_ids: torch.Tensor | None = None) -> None:
     scope = torch.zeros_like(self.is_heading_env)
     scope[slice(None) if env_ids is None else env_ids] = True
     cmd = self.vel_command_b
@@ -232,16 +218,12 @@ class UniformVelocityCommand(CommandTerm):
     self._joystick_sliders = sliders
     self._joystick_get_env_idx = get_env_idx
 
-  def compute(
-    self, dt: float | torch.Tensor, env_ids: torch.Tensor | None = None
-  ) -> None:
+  def compute(self, dt: float | torch.Tensor, env_ids: torch.Tensor | None = None) -> None:
     # Before resampling: the current command is the one held over the elapsed dt.
     self._integrate_command(dt, env_ids)
     # Freshly reset envs; by now forward() has refreshed their spawn pose.
     fresh = (self._env.episode_length_buf == 0).unsqueeze(-1)
-    self.episode_start_pos_w = torch.where(
-      fresh, self.robot.data.root_link_pos_w[:, :2], self.episode_start_pos_w
-    )
+    self.episode_start_pos_w = torch.where(fresh, self.robot.data.root_link_pos_w[:, :2], self.episode_start_pos_w)
     super().compute(dt, env_ids)
     if self._joystick_enabled is not None and self._joystick_enabled.value:
       assert self._joystick_get_env_idx is not None
@@ -279,46 +261,28 @@ class UniformVelocityCommand(CommandTerm):
         continue
 
       # Helper to transform local to world coordinates.
-      def local_to_world(
-        vec: np.ndarray, pos: np.ndarray = base_pos_w, mat: np.ndarray = base_mat_w
-      ) -> np.ndarray:
+      def local_to_world(vec: np.ndarray, pos: np.ndarray = base_pos_w, mat: np.ndarray = base_mat_w) -> np.ndarray:
         return pos + mat @ vec
 
       # Command linear velocity arrow (blue).
       cmd_lin_from = local_to_world(np.array([0, 0, z_offset]) * scale)
-      cmd_lin_to = local_to_world(
-        (np.array([0, 0, z_offset]) + np.array([cmd[0], cmd[1], 0])) * scale
-      )
-      visualizer.add_arrow(
-        cmd_lin_from, cmd_lin_to, color=(0.2, 0.2, 0.6, 0.6), width=0.015
-      )
+      cmd_lin_to = local_to_world((np.array([0, 0, z_offset]) + np.array([cmd[0], cmd[1], 0])) * scale)
+      visualizer.add_arrow(cmd_lin_from, cmd_lin_to, color=(0.2, 0.2, 0.6, 0.6), width=0.015)
 
       # Command angular velocity arrow (green).
       cmd_ang_from = cmd_lin_from
-      cmd_ang_to = local_to_world(
-        (np.array([0, 0, z_offset]) + np.array([0, 0, cmd[2]])) * scale
-      )
-      visualizer.add_arrow(
-        cmd_ang_from, cmd_ang_to, color=(0.2, 0.6, 0.2, 0.6), width=0.015
-      )
+      cmd_ang_to = local_to_world((np.array([0, 0, z_offset]) + np.array([0, 0, cmd[2]])) * scale)
+      visualizer.add_arrow(cmd_ang_from, cmd_ang_to, color=(0.2, 0.6, 0.2, 0.6), width=0.015)
 
       # Actual linear velocity arrow (cyan).
       act_lin_from = local_to_world(np.array([0, 0, z_offset]) * scale)
-      act_lin_to = local_to_world(
-        (np.array([0, 0, z_offset]) + np.array([lin_vel_b[0], lin_vel_b[1], 0])) * scale
-      )
-      visualizer.add_arrow(
-        act_lin_from, act_lin_to, color=(0.0, 0.6, 1.0, 0.7), width=0.015
-      )
+      act_lin_to = local_to_world((np.array([0, 0, z_offset]) + np.array([lin_vel_b[0], lin_vel_b[1], 0])) * scale)
+      visualizer.add_arrow(act_lin_from, act_lin_to, color=(0.0, 0.6, 1.0, 0.7), width=0.015)
 
       # Actual angular velocity arrow (light green).
       act_ang_from = act_lin_from
-      act_ang_to = local_to_world(
-        (np.array([0, 0, z_offset]) + np.array([0, 0, ang_vel_b[2]])) * scale
-      )
-      visualizer.add_arrow(
-        act_ang_from, act_ang_to, color=(0.0, 1.0, 0.4, 0.7), width=0.015
-      )
+      act_ang_to = local_to_world((np.array([0, 0, z_offset]) + np.array([0, 0, ang_vel_b[2]])) * scale)
+      visualizer.add_arrow(act_ang_from, act_ang_to, color=(0.0, 1.0, 0.4, 0.7), width=0.015)
 
 
 @dataclass(kw_only=True)

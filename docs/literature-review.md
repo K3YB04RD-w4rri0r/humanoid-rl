@@ -25,3 +25,8 @@ Randomize the simulator enough and the real world looks like one more variation.
 **Henderson et al., *Deep Reinforcement Learning that Matters*, AAAI 2018.** [arXiv:1709.06560](https://arxiv.org/abs/1709.06560)
 
 Shows how much deep RL results vary from run to run, which makes comparisons hard to trust, and proposes reporting guidelines. Basis for how we report the reproduced baseline (goal 2): several seeds, with the spread.
+## Humanoid soccer
+
+**Narula, Nguyen, Fey et al., *Joga: Learning Agile Humanoid Soccer Skills with Active Vision*, MIT Improbable AI Lab.** [Project page](https://joga.csail.mit.edu/) · [PDF](https://joga.csail.mit.edu/static/joga.pdf)
+
+Soccer skills on a Unitree G1, trained with PPO in mjlab, our stack. Its appendix lists the rewards, curricula and PPO settings our football task starts from.

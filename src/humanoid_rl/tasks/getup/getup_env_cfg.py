@@ -47,17 +47,13 @@ def make_getup_env_cfg() -> ManagerBasedRlEnvCfg:
       params={"sensor_name": "robot/imu_ang_vel"},
       noise=Unoise(n_min=-0.2, n_max=0.2),
     ),
-    "projected_gravity": ObservationTermCfg(
-      func=mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05)
-    ),
+    "projected_gravity": ObservationTermCfg(func=mdp.projected_gravity, noise=Unoise(n_min=-0.05, n_max=0.05)),
     "joint_pos": ObservationTermCfg(
       func=mdp.joint_pos_rel,
       noise=Unoise(n_min=-0.03, n_max=0.03),
       params={"biased": True},
     ),
-    "joint_vel": ObservationTermCfg(
-      func=mdp.joint_vel_rel, noise=Unoise(n_min=-1.5, n_max=1.5)
-    ),
+    "joint_vel": ObservationTermCfg(func=mdp.joint_vel_rel, noise=Unoise(n_min=-1.5, n_max=1.5)),
     "actions": ObservationTermCfg(func=mdp.last_action),
   }
 
@@ -223,9 +219,7 @@ def make_getup_env_cfg() -> ManagerBasedRlEnvCfg:
 
   terminations = {
     "time_out": TerminationTermCfg(func=mdp.time_out, time_out=True),
-    "energy": TerminationTermCfg(
-      func=mdp.energy_termination, params={"threshold": float("inf")}
-    ),
+    "energy": TerminationTermCfg(func=mdp.energy_termination, params={"threshold": float("inf")}),
   }
 
   ##

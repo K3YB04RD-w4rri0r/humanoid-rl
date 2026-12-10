@@ -30,12 +30,13 @@ from mjlab.sensor import (
   TerrainHeightSensorCfg,
 )
 from mjlab.sim import MujocoCfg, SimulationCfg
-from humanoid_rl.tasks.velocity import mdp
-from humanoid_rl.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.terrains import TerrainEntityCfg
 from mjlab.terrains.config import ROUGH_TERRAINS_CFG
 from mjlab.utils.noise import UniformNoiseCfg as Unoise
 from mjlab.viewer import ViewerConfig
+
+from humanoid_rl.tasks.velocity import mdp
+from humanoid_rl.tasks.velocity.mdp import UniformVelocityCommandCfg
 
 
 def make_velocity_env_cfg() -> ManagerBasedRlEnvCfg:

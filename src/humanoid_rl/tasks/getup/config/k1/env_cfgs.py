@@ -53,9 +53,7 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   )
 
   cfg.rewards["torso_height"].params["desired_height"] = _TORSO_HEIGHT
-  cfg.rewards["torso_height"].params["asset_cfg"] = SceneEntityCfg(
-    "robot", body_names=("trunk",)
-  )
+  cfg.rewards["torso_height"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("trunk",))
   cfg.rewards["left_hip_height"] = RewardTermCfg(
     func=mdp.height_reward,
     weight=0.5,
@@ -87,9 +85,7 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
 
   cfg.viewer.body_name = "trunk"
 
-  cfg.events["base_com"].params["asset_cfg"] = SceneEntityCfg(
-    "robot", body_names=("trunk",)
-  )
+  cfg.events["base_com"].params["asset_cfg"] = SceneEntityCfg("robot", body_names=("trunk",))
 
   cfg.events["reset_fallen_or_standing"].params["fall_height"] = 0.65
 

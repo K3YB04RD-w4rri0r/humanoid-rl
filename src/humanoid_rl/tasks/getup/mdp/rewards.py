@@ -56,9 +56,7 @@ def _is_upright(asset: Entity, orientation_threshold: float) -> torch.Tensor:
   return (error < orientation_threshold).float()
 
 
-def _is_at_desired_height(
-  asset: Entity, desired_height: float, height_tolerance: float
-) -> torch.Tensor:
+def _is_at_desired_height(asset: Entity, desired_height: float, height_tolerance: float) -> torch.Tensor:
   height = asset.data.root_link_pos_w[:, 2]
   clamped = torch.clamp(height, max=desired_height)
   error = desired_height - clamped

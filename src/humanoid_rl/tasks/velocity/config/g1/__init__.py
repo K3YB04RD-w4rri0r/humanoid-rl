@@ -1,6 +1,7 @@
 # Copied from mujocolab/mjlab at d872bfd (src/mjlab/tasks/velocity/config/g1/__init__.py).
 # Apache License 2.0, see src/humanoid_rl/tasks/velocity/LICENSE.mjlab. Changed: imports point to this package; task IDs renamed (were Mjlab-Velocity-{Rough,Flat}-Unitree-G1).
 from mjlab.tasks.registry import register_mjlab_task
+
 from humanoid_rl.tasks.velocity.rl import VelocityOnPolicyRunner
 
 from .env_cfgs import (
