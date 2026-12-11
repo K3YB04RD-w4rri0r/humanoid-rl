@@ -40,7 +40,39 @@ def get_spec() -> mujoco.MjSpec:
       geom.priority = 1
       geom.solimp = (0.9, 0.99, 0.003, 0.5, 2.0)
       geom.solref = (0.015, 1.0)
+
+  _add_head_camera(spec)
   return spec
+
+
+##
+# Head camera.
+##
+
+HEAD_CAMERA_NAME = "head_camera"
+HEAD_CAMERA_RESOLUTION = (544, 488)
+"""Width, height in pixels."""
+HEAD_CAMERA_FOVY_DEG = 94.0
+"""Vertical field of view (105 x 94 deg). Unverified: from the Ruhrbot Devils RoboCup 2026 hardware
+sheet, which cites Booster's product page; Booster's own datasheet gives no figure."""
+_HEAD_CAMERA_LINK = "head_booster_stereo_rgb_link"
+
+
+def _add_head_camera(spec: mujoco.MjSpec) -> None:
+  """Put a MuJoCo camera on the head's stereo RGB frame.
+
+  The file gives that frame as a ROS optical frame (z forward, x right, y down); a MuJoCo camera
+  looks along -z with y up, which is the optical frame turned half a turn about x.
+  """
+  link = spec.body(_HEAD_CAMERA_LINK)
+  if link is None:
+    raise ValueError(f"{_HEAD_CAMERA_LINK} not in {K1_XML.name}: the head camera has nowhere to go.")
+  link.add_camera(
+    name=HEAD_CAMERA_NAME,
+    quat=(0.0, 1.0, 0.0, 0.0),
+    fovy=HEAD_CAMERA_FOVY_DEG,
+    resolution=HEAD_CAMERA_RESOLUTION,
+  )
 
 
 ##
