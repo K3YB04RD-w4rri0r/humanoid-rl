@@ -14,9 +14,9 @@ import mujoco
 import mujoco.viewer
 import numpy as np
 
-# football first: it imports mjlab, which imports this repo's tasks, which import booster_k1.
-# Importing booster_k1 first would make that chain meet a half-initialized booster_k1.
-from humanoid_rl.assets.football import (  # isort: skip
+from humanoid_rl.assets.booster_k1 import HOME_KEYFRAME
+from humanoid_rl.assets.booster_k1 import get_spec as get_k1_spec
+from humanoid_rl.assets.football import (
   BALL_RADIUS,
   GOAL_HEIGHT,
   GOAL_LINE_X,
@@ -24,7 +24,6 @@ from humanoid_rl.assets.football import (  # isort: skip
   get_ball_spec,
   get_goal_spec,
 )
-from humanoid_rl.assets.booster_k1 import HOME_KEYFRAME, get_spec as get_k1_spec  # isort: skip
 
 BALL_JOINT = "ball/ball_joint"
 GOAL_X = 3.0
