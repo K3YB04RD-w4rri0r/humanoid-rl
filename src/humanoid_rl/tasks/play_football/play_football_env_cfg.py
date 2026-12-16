@@ -155,14 +155,15 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       params={**kick, "zone": (0.1, 0.0)},  # Set per-robot.
     ),
     "face_ball": RewardTermCfg(func=mdp.face_ball, weight=1.0, params=kick),
-    # Vision: keep the ball in the head camera's image, near its centre (not in Joga).
-    "ball_in_view": RewardTermCfg(
-      func=mdp.ball_in_view,
-      weight=0.5,
+    # Vision: a cost until the ball is first seen, and while it is far and out of view (not in Joga).
+    "ball_out_of_view": RewardTermCfg(
+      func=mdp.ball_out_of_view,
+      weight=-0.5,
       params={
         **kick,
         "camera": None,  # Set per-robot: a PinholeCamera.
         "camera_cfg": SceneEntityCfg("robot", body_names=()),  # Set per-robot: the camera body.
+        "release_distance": 1.0,
       },
     ),
     "still_after_kick": RewardTermCfg(func=mdp.still_after_kick, weight=2.0, params=kick),

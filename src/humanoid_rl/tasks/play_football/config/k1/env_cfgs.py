@@ -115,7 +115,7 @@ def booster_k1_play_football_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
 
   ball_estimate = cfg.observations["actor"].terms["ball_estimate"]
   ball_estimate.params.update(camera=VirtualCameraCfg(camera=_HEAD_CAMERA), camera_body=_HEAD_CAMERA_BODY)
-  cfg.rewards["ball_in_view"].params.update(
+  cfg.rewards["ball_out_of_view"].params.update(
     camera=_HEAD_CAMERA, camera_cfg=SceneEntityCfg("robot", body_names=(_HEAD_CAMERA_BODY,))
   )
 

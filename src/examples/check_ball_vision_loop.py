@@ -12,6 +12,8 @@ Deterministic checks (seeded; the environment checks turn the camera's noise and
                resets leave the other environments alone, vision metrics logged; the observed
                kick command ignores an unseen ball
   occlusion    a goal post or the robot's body hides the ball, nets do not, the head does not
+  reward       the out-of-view cost is off near a seen ball, on until the ball is first seen
+  metrics      a single missed detection is not a loss of the ball, several in a row are
 
 Checks perception and filtering only: it says nothing about a learned search behaviour.
 
@@ -566,13 +568,15 @@ def check_episode() -> None:
     f"env 1 frame clock {clock} -> {int(vision.camera.clock[1])}",
   )
 
-  # Occlusion: a goal post between the camera and the ball hides it (no detection, no reward); the
-  # goal's nets do not; the robot's body does; its own head does not hide a ball at its feet.
+  # Occlusion: a goal post between the camera and the ball hides it (no detection, full
+  # out-of-view cost); the goal's nets do not; the robot's body does; its own head does not hide a
+  # ball at its feet.
   post_y = GOAL_WIDTH / 2 + POST_SIZE / 2
-  reward_term = env.reward_manager.get_term_cfg("ball_in_view")
+  reward_term = env.reward_manager.get_term_cfg("ball_out_of_view")
   occlusion = vision.occlusion
 
-  def in_view_reward() -> float:
+  def out_of_view_cost() -> float:
+    """The ball_out_of_view term for env 0, before its (negative) weight: 0 to 1."""
     return float(reward_term.func(env, **reward_term.params)[0])
 
   def hidden_at(rel_xyz: tuple[float, float, float]) -> bool:
@@ -583,21 +587,21 @@ def check_episode() -> None:
   place_goal((1.2, -post_y))  # Left post 1.2 m straight ahead, the ball 2 m ahead behind it.
   place((2.0, 0.0))
   behind_post = run(12, 0.0)
-  reward_hidden = in_view_reward()
+  cost_hidden = out_of_view_cost()
   place_goal((6.0, 6.0))  # Out of the way.
   clear = run(12, 0.0)
-  reward_clear = in_view_reward()
+  cost_clear = out_of_view_cost()
   check(
     "occlusion",
     "goal post hides the ball",
-    all(t["visible"] == 0 and t["has_seen"] == 0 for t in behind_post) and reward_hidden == 0.0,
-    f"behind the post: seen {behind_post[-1]['has_seen']:.0f}, reward {reward_hidden:.2f}",
+    all(t["visible"] == 0 and t["has_seen"] == 0 for t in behind_post) and cost_hidden == 1.0,
+    f"behind the post: seen {behind_post[-1]['has_seen']:.0f}, out-of-view cost {cost_hidden:.2f}",
   )
   check(
     "occlusion",
     "post moved away: the ball is seen",
-    clear[-1]["visible"] == 1 and reward_clear > 0.0,
-    f"seen {clear[-1]['visible']:.0f}, reward {reward_clear:.2f}",
+    clear[-1]["visible"] == 1 and cost_clear < 0.5,
+    f"seen {clear[-1]['visible']:.0f}, out-of-view cost {cost_clear:.2f}",
   )
 
   env.reset()
@@ -622,6 +626,50 @@ def check_episode() -> None:
     "ball at the feet, head down: seen",
     feet[-1]["visible"] == 1 and feet[-1]["err"] < 0.05,
     f"head pitch command 0.7 rad, error {feet[-1]['err'] * 100:.1f} cm",
+  )
+
+  # The out-of-view cost is off once the ball was seen and is close (in kicking posture it lies
+  # under the camera's view), and on for a close ball never seen.
+  run(15, 0.0, head_pitch=0.0)
+  cost_near_seen = out_of_view_cost()
+  near_hidden = not hidden_at((0.35, 0.0, BALL_RADIUS)) and vision.visible_now[0].item() is False
+  env.reset()
+  place_goal((6.0, 6.0))
+  place((0.35, 0.0))
+  never = run(10, 0.0, head_pitch=0.0)
+  cost_near_unseen = out_of_view_cost()
+  check(
+    "reward",
+    "out-of-view cost: off near a seen ball, on until the ball is seen",
+    near_hidden and cost_near_seen == 0.0 and never[-1]["has_seen"] == 0 and cost_near_unseen == 1.0,
+    f"ball 0.35 m, head up: seen before {cost_near_seen:.2f}, never seen {cost_near_unseen:.2f}",
+  )
+
+  # Vision metrics: one missed frame (a simulated dropout) is not a loss; several in a row are, and
+  # the ball found again counts as reacquired.
+  env.reset()
+  place_goal((6.0, 6.0))
+  place((2.0, 0.0))
+  run(10, 0.0)
+  exact = vision.camera.cfg
+  searches = float(command._searches[0])
+  vision.camera.cfg = dataclasses.replace(exact, dropout_prob=1.0)
+  run(2, 0.0)  # One frame (a frame every 2 steps).
+  vision.camera.cfg = exact
+  run(6, 0.0)
+  after_one = float(command._searches[0]) - searches
+  reacquired = float(command._reacquired[0])
+  vision.camera.cfg = dataclasses.replace(exact, dropout_prob=1.0)
+  run(12, 0.0)  # Six frames.
+  vision.camera.cfg = exact
+  run(6, 0.0)
+  after_six = float(command._searches[0]) - searches
+  found = float(command._reacquired[0]) - reacquired
+  check(
+    "metrics",
+    "a single dropout is not a loss, six missed frames are",
+    after_one == 0 and after_six == 1 and found == 1,
+    f"losses after 1 missed frame {after_one:.0f}, after 6 {after_six:.0f}, reacquired {found:.0f}",
   )
   env.close()
 

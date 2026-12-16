@@ -108,11 +108,12 @@ class KickCommand(CommandTerm):
     self._vision_steps = torch.zeros(n, device=device)
     self._pre_kick_steps = torch.zeros(n, device=device)
     self._visible_steps = torch.zeros(n, device=device)
-    self._had_frame = torch.zeros(n, dtype=torch.bool, device=device)
-    self._prev_visible = torch.zeros(n, dtype=torch.bool, device=device)
+    self._missed_frames = torch.zeros(n, device=device)
+    """Frames in a row without the ball (a step without a frame does not count)."""
+    self._unseen_time = torch.zeros(n, device=device)
+    """s since the ball was last seen, or since the episode started."""
     self._start_hidden = torch.zeros(n, dtype=torch.bool, device=device)
     self._searching = torch.zeros(n, dtype=torch.bool, device=device)
-    self._search_time = torch.zeros(n, device=device)
     self._searches = torch.zeros(n, device=device)
     self._reacquired = torch.zeros(n, device=device)
     self._reacquire_time = torch.zeros(n, device=device)
@@ -188,9 +189,14 @@ class KickCommand(CommandTerm):
     self._update_vision_metrics()
 
   def _update_vision_metrics(self) -> None:
-    """Accumulate the vision state the policy observed. A search starts at the episode's first frame
-    if it misses the ball, or when the ball is lost before the strike; it ends when the ball is seen
-    again (reacquired), or with the episode."""
+    """Accumulate the vision state the policy observed.
+
+    A search starts before the strike when cfg.vision_loss_frames frames in a row miss the ball:
+    from the episode's start (a hidden start), or after it was seen (a loss). A single missed
+    detection (the camera's simulated dropouts) is not a loss. The search ends when the ball is
+    seen again (reacquired), its time counted from the last sighting, or from the episode's start;
+    or it ends with the episode.
+    """
     vision = self.vision
     if vision is None:
       return
@@ -205,19 +211,16 @@ class KickCommand(CommandTerm):
 
     found = self._searching & visible
     self._reacquired += found.float()
-    self._reacquire_time += torch.where(found, self._search_time, 0.0)
+    self._reacquire_time += torch.where(found, self._unseen_time, 0.0)
     self._searching &= ~found
-    self._search_time = torch.where(self._searching & counting, self._search_time + dt, self._search_time)
 
-    first_frame = vision.frame & counting & ~self._had_frame
-    self._had_frame |= first_frame
-    self._start_hidden |= first_frame & ~visible
-    lost = pre & self._prev_visible & ~visible
-    begin = (first_frame & ~visible) | lost
+    missed_frame = vision.frame & counting & ~vision.visible_now
+    self._missed_frames = torch.where(visible, 0.0, self._missed_frames + missed_frame.float())
+    self._unseen_time = torch.where(visible, 0.0, torch.where(counting, self._unseen_time + dt, self._unseen_time))
+    begin = pre & ~self._searching & missed_frame & (self._missed_frames == self.cfg.vision_loss_frames)
+    self._start_hidden |= begin & ~vision.has_seen
     self._searching |= begin
     self._searches += begin.float()
-    self._search_time = torch.where(begin, 0.0, self._search_time)
-    self._prev_visible = torch.where(counting, visible, self._prev_visible)
 
     tracked = counting & vision.has_seen
     self._pos_err_sum += torch.where(tracked, vision.pos_err, 0.0)
@@ -305,7 +308,8 @@ class KickCommand(CommandTerm):
       self._vision_steps,
       self._pre_kick_steps,
       self._visible_steps,
-      self._search_time,
+      self._missed_frames,
+      self._unseen_time,
       self._searches,
       self._reacquired,
       self._reacquire_time,
@@ -314,7 +318,7 @@ class KickCommand(CommandTerm):
       self._head_yaw_sum,
     ):
       buffer[env_ids] = 0.0
-    for flag in (self._had_frame, self._prev_visible, self._start_hidden, self._searching):
+    for flag in (self._start_hidden, self._searching):
       flag[env_ids] = False
     self.metrics["commanded_speed"][env_ids] = speed
     self.metrics["goal_distance"][env_ids] = distance
@@ -408,6 +412,9 @@ class KickCommandCfg(CommandTermCfg):
   """rad, left or right of the robot's forward axis, for those episodes. The head camera sees about
   50 degrees to each side with the head straight; turning the head (+-58 degrees) brings up to
   about 108 degrees into view."""
+  vision_loss_frames: int = 3
+  """Frames in a row without the ball that make a loss, for the vision metrics (3 at 25 Hz: 0.12 s;
+  with 5 % of simulated dropouts, 3 in a row happen about once in 8000 frames)."""
   head_yaw_joint: str | None = "aahead_yaw_joint"
   """For the head_yaw_abs_mean metric (None: not logged)."""
   ball_rolls: bool = False

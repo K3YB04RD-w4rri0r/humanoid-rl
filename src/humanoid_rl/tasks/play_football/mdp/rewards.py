@@ -65,14 +65,22 @@ def face_ball(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
   return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward))
 
 
-class ball_in_view:
-  """I_pre v ((1 - w) + w exp(-(c / std)^2)): the ball is in the head camera's image, best near its centre.
+class ball_out_of_view:
+  """I_pre s (1 - v ((1 - w) + w exp(-(c / std)^2))): a cost (negative weight) while the policy should
+  be looking for the ball, or keeping it in view.
 
-  v: the true ball's box lies inside the image (as the virtual camera's detector requires) and
-  nothing hides its centre (BallOcclusion: the robot's body, the goal); c: the box's distance from
-  the image centre, 0 to 1 (corner). Privileged: from the true ball and the camera pose after the
-  action, without the sensor's frame rate, delay, noise or misses, so that the reward follows the
-  head motion that earned it. Not in Joga: the search for the ball.
+  v: the true ball's box lies inside the head camera's image (as the virtual camera's detector
+  requires) and nothing hides its centre (BallOcclusion: the robot's body, the goal); c: the box's
+  distance from the image centre, 0 to 1 (corner). Privileged: from the true ball and the camera
+  pose after the action, without the sensor's frame rate, delay, noise or misses.
+
+  s, when it applies: until the policy has seen the ball (the actor's has_seen), and whenever the
+  ball is further than release_distance from the robot. Once the ball was seen and is close, the
+  cost is off: there, in kicking posture, the ball lies under the camera's view, and keeping it in
+  view would pull the robot away from the strike zone (seen in runs eaa19320 and 9eddf06a).
+
+  A cost rather than a bonus: it is zero when the policy does what is asked, so it adds no value to
+  waiting before the strike, and approaching the ball never loses it. Not in Joga.
   """
 
   def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
@@ -80,9 +88,8 @@ class ball_in_view:
     names = camera_cfg.body_names
     bodies = (names,) if isinstance(names, str) else tuple(names or ())
     if len(bodies) != 1:
-      raise ValueError(f"ball_in_view needs one camera body (set per robot), got {names}.")
-    body = bodies[0]
-    self.occlusion = BallOcclusion(env, body, robot_name=camera_cfg.name)
+      raise ValueError(f"ball_out_of_view needs one camera body (set per robot), got {names}.")
+    self.occlusion = BallOcclusion(env, bodies[0], robot_name=camera_cfg.name)
 
   def __call__(
     self,
@@ -90,6 +97,7 @@ class ball_in_view:
     command_name: str,
     camera: PinholeCamera,
     camera_cfg: SceneEntityCfg,
+    release_distance: float = 1.0,
     min_box_px: float = 4.0,
     centering_weight: float = 0.5,
     centering_std: float = 0.5,
@@ -102,8 +110,12 @@ class ball_in_view:
     box, in_front = project_sphere_box(camera, cam_pos, cam_rot, ball, BALL_RADIUS)
     visible = in_front & box_in_image(camera, box, min_box_px) & ~self.occlusion(cam_pos, ball, BALL_RADIUS)
     centering = torch.exp(-torch.square(box_center_distance(camera, box) / centering_std))
-    value = (1.0 - centering_weight) + centering_weight * centering
-    return command.before_kick.float() * torch.where(visible, value, 0.0)
+    in_view = torch.where(visible, (1.0 - centering_weight) + centering_weight * centering, 0.0)
+
+    seen = command.vision.has_seen if command.vision is not None else torch.ones_like(visible)
+    far = torch.norm((ball - command.robot.data.root_link_pos_w)[:, :2], dim=-1) > release_distance
+    applies = command.before_kick & (~seen | far)
+    return applies.float() * (1.0 - in_view)
 
 
 def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
