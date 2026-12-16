@@ -9,7 +9,9 @@ Deterministic checks (seeded; the environment checks turn the camera's noise and
   episode      PlayFootball-Flat-K1 through its normal entry points (env.reset, env.step):
                visible -> lost -> found again by turning the head (aahead_yaw_joint), then a
                reset with the ball out of view: no leak from the previous episode, partial
-               resets leave the other environments alone, vision metrics logged.
+               resets leave the other environments alone, vision metrics logged; the observed
+               kick command ignores an unseen ball
+  occlusion    a goal post or the robot's body hides the ball, nets do not, the head does not
 
 Checks perception and filtering only: it says nothing about a learned search behaviour.
 
@@ -32,7 +34,7 @@ import numpy as np
 import torch
 
 from humanoid_rl.assets.booster_k1 import HEAD_CAMERA_FOVY_DEG, HEAD_CAMERA_RESOLUTION
-from humanoid_rl.assets.football import BALL_RADIUS
+from humanoid_rl.assets.football import BALL_RADIUS, GOAL_WIDTH, POST_SIZE
 from humanoid_rl.perception import ball_projection as ref_np
 from humanoid_rl.perception.virtual_camera import (
   BallDetections,
@@ -389,7 +391,7 @@ def check_episode() -> None:
   env = ManagerBasedRlEnv(cfg=cfg, device="cpu")
   obs, _ = env.reset()
 
-  robot, ball = env.scene["robot"], env.scene["ball"]
+  robot, ball, goal = env.scene["robot"], env.scene["ball"], env.scene["goal"]
   command = KickCommand.of(env, "kick")
   vision = command.vision
   assert vision is not None
@@ -406,25 +408,36 @@ def check_episode() -> None:
   assert isinstance(action_term, JointPositionAction)
   action_names = action_term.target_names
   yaw_index = list(action_names).index("aahead_yaw_joint")
+  pitch_index = list(action_names).index("aahead_pitch_joint")
   yaw_scale = K1_ACTION_SCALE[".*head.*"]
   ids = torch.arange(2)
 
-  def place(rel_xy: tuple[float, float]) -> None:
-    pos = origins.clone()
+  def place(rel_xy: tuple[float, float], env_ids: torch.Tensor = ids) -> None:
+    pos = origins[env_ids].clone()
     pos[:, 0] += rel_xy[0]
     pos[:, 1] += rel_xy[1]
     pos[:, 2] = BALL_RADIUS
-    quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]]).repeat(2, 1)
-    ball.write_root_link_pose_to_sim(torch.cat((pos, quat), dim=-1), env_ids=ids)
-    ball.write_root_link_velocity_to_sim(torch.zeros(2, 6), env_ids=ids)
+    quat = torch.tensor([[1.0, 0.0, 0.0, 0.0]]).repeat(len(env_ids), 1)
+    ball.write_root_link_pose_to_sim(torch.cat((pos, quat), dim=-1), env_ids=env_ids)
+    ball.write_root_link_velocity_to_sim(torch.zeros(len(env_ids), 6), env_ids=env_ids)
+
+  def place_goal(rel_xy: tuple[float, float], yaw: float = 0.0) -> None:
+    """The goal (a mocap body) at rel_xy from each environment's origin, turned by yaw."""
+    pos = origins.clone()
+    pos[:, 0] += rel_xy[0]
+    pos[:, 1] += rel_xy[1]
+    pos[:, 2] = 0.0
+    quat = torch.tensor([[math.cos(yaw / 2), 0.0, 0.0, math.sin(yaw / 2)]]).repeat(2, 1)
+    goal.write_mocap_pose_to_sim(torch.cat((pos, quat), dim=-1), env_ids=ids)
 
   # The base is held in its standing pose: untrained (zero) actions would let the robot fall within
   # about a second, and this checks the perception, not the balance.
   base_pose = robot.data.root_link_pose_w.clone()
 
-  def run(steps: int, head_yaw: float) -> list[dict]:
+  def run(steps: int, head_yaw: float, head_pitch: float = 0.0) -> list[dict]:
     action = torch.zeros(2, env.action_manager.total_action_dim)
     action[:, yaw_index] = head_yaw / yaw_scale
+    action[:, pitch_index] = head_pitch / yaw_scale
     trace = []
     for _ in range(steps):
       robot.write_root_link_pose_to_sim(base_pose, env_ids=ids)
@@ -524,6 +537,24 @@ def check_episode() -> None:
     and float(group(out, "actor")[0, -9:-3].abs().max()) == 0,
   )
 
+  # The observed command says nothing of the unseen ball: moved behind the robot, step after step,
+  # it turns the true v_cmd (used for the rewards) but not the one the policy sees.
+  # World frame: the robot frame turns a little with the robot itself.
+  observed, true = [command.perceived_vel_cmd_w[0].clone()], [command.vel_cmd_w[0].clone()]
+  for k in range(6):
+    place((-1.0, -1.5 + 0.6 * k), env_ids=torch.tensor([0]))
+    run(1, 0.0)
+    observed.append(command.perceived_vel_cmd_w[0].clone())
+    true.append(command.vel_cmd_w[0].clone())
+  observed_change = max(float(torch.norm(o - observed[0])) for o in observed)
+  true_change = max(float(torch.norm(t - true[0])) for t in true)
+  check(
+    "episode",
+    "observed command ignores the unseen ball",
+    not bool(vision.has_seen[0]) and observed_change == 0.0 and true_change > 0.1,
+    f"observed v_cmd changes by {observed_change:.1e} m/s, the true one by {true_change:.2f} m/s",
+  )
+
   # Explicit reset of env 0 (env.reset(env_ids)): observations recomputed in the same step, env 1
   # must not advance twice.
   clock, p_pp = int(vision.camera.clock[1]), vision.filter.p_pp[1].clone()
@@ -533,6 +564,64 @@ def check_episode() -> None:
     "explicit partial reset: env 1 not advanced twice",
     int(vision.camera.clock[1]) == clock and torch.equal(vision.filter.p_pp[1], p_pp) and not bool(vision.has_seen[0]),
     f"env 1 frame clock {clock} -> {int(vision.camera.clock[1])}",
+  )
+
+  # Occlusion: a goal post between the camera and the ball hides it (no detection, no reward); the
+  # goal's nets do not; the robot's body does; its own head does not hide a ball at its feet.
+  post_y = GOAL_WIDTH / 2 + POST_SIZE / 2
+  reward_term = env.reward_manager.get_term_cfg("ball_in_view")
+  occlusion = vision.occlusion
+
+  def in_view_reward() -> float:
+    return float(reward_term.func(env, **reward_term.params)[0])
+
+  def hidden_at(rel_xyz: tuple[float, float, float]) -> bool:
+    cam = robot.data.body_link_pos_w[:, vision.camera_body]
+    return bool(occlusion(cam, origins + torch.tensor(rel_xyz), BALL_RADIUS)[0])
+
+  env.reset()
+  place_goal((1.2, -post_y))  # Left post 1.2 m straight ahead, the ball 2 m ahead behind it.
+  place((2.0, 0.0))
+  behind_post = run(12, 0.0)
+  reward_hidden = in_view_reward()
+  place_goal((6.0, 6.0))  # Out of the way.
+  clear = run(12, 0.0)
+  reward_clear = in_view_reward()
+  check(
+    "occlusion",
+    "goal post hides the ball",
+    all(t["visible"] == 0 and t["has_seen"] == 0 for t in behind_post) and reward_hidden == 0.0,
+    f"behind the post: seen {behind_post[-1]['has_seen']:.0f}, reward {reward_hidden:.2f}",
+  )
+  check(
+    "occlusion",
+    "post moved away: the ball is seen",
+    clear[-1]["visible"] == 1 and reward_clear > 0.0,
+    f"seen {clear[-1]['visible']:.0f}, reward {reward_clear:.2f}",
+  )
+
+  env.reset()
+  place_goal((1.2, 0.0), yaw=math.pi)  # Turned around: its back net between the robot and the ball.
+  place((1.1, 0.0))
+  through_net = run(12, 0.0)
+  check("occlusion", "nets are transparent", through_net[-1]["visible"] == 1)
+
+  check(
+    "occlusion",
+    "the robot's body hides a ball behind it",
+    hidden_at((-0.3, 0.0, BALL_RADIUS)) and not hidden_at((1.5, 0.0, BALL_RADIUS)),
+    "ray test, field of view aside: ball 0.3 m behind hidden, 1.5 m ahead not",
+  )
+
+  env.reset()
+  place_goal((6.0, 6.0))
+  place((0.35, 0.0))
+  feet = run(20, 0.0, head_pitch=0.7)
+  check(
+    "occlusion",
+    "ball at the feet, head down: seen",
+    feet[-1]["visible"] == 1 and feet[-1]["err"] < 0.05,
+    f"head pitch command 0.7 rad, error {feet[-1]['err'] * 100:.1f} cm",
   )
   env.close()
 

@@ -22,11 +22,13 @@ in the robot frame.
 
 Vision: in a fraction of the episodes (ball_offview_fraction, set by the curriculum) the meeting
 point is placed off to a side (ball_offview_azimuth_range), out of the head camera's view with
-the head straight, so that the policy must turn its head (or body) to find the ball. The command
-does not tell the policy where the ball is: for a still ball v_cmd is constant until the ball is
-touched (the shot direction is sampled independently of the ball's position). A rolling ball
-turns v_cmd slowly as it moves (it points from the true ball to the goal), a weak cue to the
-ball's motion that is kept, as before vision.
+the head straight, so that the policy must turn its head (or body) to find the ball.
+
+The command the policy observes must not tell it where the ball is. v_cmd above follows the true
+ball, so it is kept for the rewards and to judge the strike, and the policy observes a perceived
+v_cmd instead: from the ball estimate (the Kalman filter's position, see observations.ball_estimate)
+to the goal once the ball has been seen, and the episode's sampled shot direction before (it does
+not depend on where the ball is). Frozen at the strike, like v_cmd.
 
 The command also logs the vision metrics (Metrics/kick/vision_*), from the actor's ball
 estimate (observations.ball_estimate, which registers itself as `vision`).
@@ -71,7 +73,9 @@ class KickCommand(CommandTerm):
 
     n, device = self.num_envs, self.device
     self.vel_cmd_w = torch.zeros(n, 3, device=device)
-    """Commanded ball velocity, world frame (z = 0): speed towards the goal center."""
+    """Commanded ball velocity, world frame (z = 0): speed towards the goal center, from the true ball."""
+    self.perceived_vel_cmd_w = torch.zeros(n, 3, device=device)
+    """The same, from the ball as the robot perceives it: what the policy observes (command)."""
     self.speed = torch.zeros(n, device=device)
     """Commanded ball speed, sampled per episode."""
     self.goal_pos_w = torch.zeros(n, 3, device=device)
@@ -132,9 +136,9 @@ class KickCommand(CommandTerm):
 
   @property
   def command(self) -> torch.Tensor:
-    """v_cmd (x, y) in the robot's yaw frame. Shape (num_envs, 2)."""
+    """Perceived v_cmd (x, y) in the robot's yaw frame. Shape (num_envs, 2)."""
     heading = yaw_quat(self.robot.data.root_link_quat_w)
-    return quat_apply_inverse(heading, self.vel_cmd_w)[:, :2]
+    return quat_apply_inverse(heading, self.perceived_vel_cmd_w)[:, :2]
 
   def ball_in_goal(self) -> torch.Tensor:
     """Whole ball past the goal line, between the posts, under the crossbar."""
@@ -291,6 +295,7 @@ class KickCommand(CommandTerm):
     self.goal_quat_w[env_ids] = goal_quat
     self.speed[env_ids] = speed
     self.vel_cmd_w[env_ids] = speed.unsqueeze(-1) * direction
+    self.perceived_vel_cmd_w[env_ids] = speed.unsqueeze(-1) * direction
     self.scored[env_ids] = False
     self.scored_now[env_ids] = False
     self.kicked[env_ids] = False
@@ -341,11 +346,22 @@ class KickCommand(CommandTerm):
 
   def _update_command(self, env_ids: torch.Tensor | None = None) -> None:
     del env_ids  # Every environment.
-    to_goal = self.goal_pos_w - self.ball.data.root_link_pos_w
+    aiming = self.before_kick.unsqueeze(-1)
+    self.vel_cmd_w = torch.where(aiming, self._towards_goal(self.ball.data.root_link_pos_w), self.vel_cmd_w)
+    if self.vision is None:
+      self.perceived_vel_cmd_w = self.vel_cmd_w
+      return
+    # From the estimate once the ball was seen; before, the sampled shot direction stays.
+    seen = self.vision.has_seen.unsqueeze(-1)
+    perceived = torch.where(seen, self._towards_goal(self.vision.filter.pos), self.perceived_vel_cmd_w)
+    self.perceived_vel_cmd_w = torch.where(aiming, perceived, self.perceived_vel_cmd_w)
+
+  def _towards_goal(self, ball_pos_w: torch.Tensor) -> torch.Tensor:
+    """The commanded speed, horizontally from ball_pos_w towards the goal center. Shape (num_envs, 3)."""
+    to_goal = self.goal_pos_w - ball_pos_w
     to_goal[:, 2] = 0.0
     direction = to_goal / torch.clamp(torch.norm(to_goal, dim=-1, keepdim=True), min=1e-6)
-    aiming = self.before_kick.unsqueeze(-1)
-    self.vel_cmd_w = torch.where(aiming, self.speed.unsqueeze(-1) * direction, self.vel_cmd_w)
+    return self.speed.unsqueeze(-1) * direction
 
   def _debug_vis_impl(self, visualizer: DebugVisualizer) -> None:
     for batch in visualizer.get_env_indices(self.num_envs):

@@ -158,15 +158,19 @@ def detect_ball_box(
   min_box_px: float = 4.0,
   pixel_noise_std: float = 0.0,
   dropout_prob: float = 0.0,
+  hidden: torch.Tensor | None = None,
 ) -> BallDetections:
   """Simulated detector: the true sphere's box, edges off by N(0, pixel_noise_std), sometimes missed.
 
   A ball is detectable when wholly in front of the camera, with its true box strictly inside the
-  image and at least min_box_px wide and high. A detectable ball is then missed with probability
-  dropout_prob (occlusion, motion blur, a weak detector).
+  image and at least min_box_px wide and high, and not hidden (hidden: (n,) bool, from the scene,
+  e.g. the robot's body between camera and ball). A detectable ball is then missed with probability
+  dropout_prob (motion blur, a weak detector).
   """
   box, in_front = project_sphere_box(camera, cam_pos_w, cam_rot_w, ball_pos_w, ball_radius)
   valid = in_front & box_in_image(camera, box, min_box_px)
+  if hidden is not None:
+    valid &= ~hidden
   if dropout_prob > 0:
     valid &= torch.rand(valid.shape, device=valid.device) >= dropout_prob
   if pixel_noise_std > 0:
@@ -274,6 +278,7 @@ class VirtualHeadCamera:
     cam_rot_w: torch.Tensor,
     ball_pos_w: torch.Tensor,
     advance: torch.Tensor | None = None,
+    hidden: torch.Tensor | None = None,
   ) -> CameraOutput:
     """Advance one policy step and return what is delivered now.
 
@@ -282,6 +287,7 @@ class VirtualHeadCamera:
       ball_pos_w: (n, 3) true ball centre now.
       advance: (n,) bool, environments to advance (default all). The others keep their clock and
         delay line, and their output is what they last delivered.
+      hidden: (n,) bool, the ball is hidden behind something now (see detect_ball_box).
     """
     cfg, n = self.cfg, self.num_envs
     move = torch.ones(n, dtype=torch.bool, device=self.device) if advance is None else advance
@@ -300,6 +306,7 @@ class VirtualHeadCamera:
       cfg.min_box_px,
       cfg.pixel_noise_std,
       cfg.dropout_prob,
+      hidden,
     )
     detections = BallDetections(detections.box, detections.valid & capture)
     position, detected = box_to_ground(cfg.camera, detections, cam_pos_w, rot, self.ball_radius)

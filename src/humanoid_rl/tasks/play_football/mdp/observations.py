@@ -14,6 +14,7 @@ from humanoid_rl.perception.virtual_camera import VirtualCameraCfg, VirtualHeadC
 
 from .ball_filter import BallKalmanFilter
 from .commands import KickCommand
+from .occlusion import BallOcclusion
 
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
@@ -48,7 +49,8 @@ class ball_estimate:
   """The ball as the robot perceives it through its head camera, base frame. Shape (num_envs, 9).
 
   Pipeline, each policy step: the virtual head camera (perception.virtual_camera) captures a frame
-  when due, its simulated detector boxes the ball, and the box is projected to the ground with the
+  when due, its simulated detector boxes the ball unless something hides it (BallOcclusion: the
+  robot's own body, the goal), and the box is projected to the ground with the
   camera pose of the capture; the measurement reaches the policy latency_steps later and corrects a
   Kalman filter (BallKalmanFilter) in the world frame (the robot's odometry, assumed perfect here).
   The measurement variance grows with the distance, as the projection error does
@@ -87,6 +89,7 @@ class ball_estimate:
     if len(body_ids) != 1:
       raise ValueError(f"Camera body {params['camera_body']!r} (set per robot) matches {len(body_ids)} bodies.")
     self.camera_body = body_ids[0]
+    self.occlusion = BallOcclusion(env, params["camera_body"], robot_name=params.get("robot_name", "robot"))
     self.time_since_seen_max = params.get("time_since_seen_max", 2.0)
     self.visible_now = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
     """The last delivered frame found the ball."""
@@ -147,7 +150,8 @@ class ball_estimate:
     cam_pos = robot.data.body_link_pos_w[:, self.camera_body]
     cam_rot = matrix_from_quat(robot.data.body_link_quat_w[:, self.camera_body])
     self.filter.predict(advance)
-    out = self.camera.step(cam_pos, cam_rot, ball.data.root_link_pos_w, advance)
+    hidden = self.occlusion(cam_pos, ball.data.root_link_pos_w, BALL_RADIUS)
+    out = self.camera.step(cam_pos, cam_rot, ball.data.root_link_pos_w, advance, hidden)
     detected = out.detected & advance
     distance = torch.norm((out.position_w - cam_pos)[:, :2], dim=-1)
     std = measurement_std + measurement_std_per_m2 * distance**2

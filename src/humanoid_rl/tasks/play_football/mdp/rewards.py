@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import torch
 from mjlab.entity import Entity
+from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
 from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, yaw_quat
@@ -20,6 +21,7 @@ from humanoid_rl.perception.ball_projection import PinholeCamera
 from humanoid_rl.perception.virtual_camera import box_center_distance, box_in_image, project_sphere_box
 
 from .commands import KickCommand
+from .occlusion import BallOcclusion
 
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
@@ -63,31 +65,45 @@ def face_ball(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
   return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward))
 
 
-def ball_in_view(
-  env: ManagerBasedRlEnv,
-  command_name: str,
-  camera: PinholeCamera,
-  camera_cfg: SceneEntityCfg,
-  min_box_px: float = 4.0,
-  centering_weight: float = 0.5,
-  centering_std: float = 0.5,
-) -> torch.Tensor:
+class ball_in_view:
   """I_pre v ((1 - w) + w exp(-(c / std)^2)): the ball is in the head camera's image, best near its centre.
 
-  v: the true ball's box lies inside the image (as the virtual camera's detector requires); c: the
-  box's distance from the image centre, 0 to 1 (corner). Privileged: from the true ball and the
-  camera pose after the action, without the sensor's frame rate, delay, noise or misses, so that
-  the reward follows the head motion that earned it. Not in Joga: the search for the ball.
+  v: the true ball's box lies inside the image (as the virtual camera's detector requires) and
+  nothing hides its centre (BallOcclusion: the robot's body, the goal); c: the box's distance from
+  the image centre, 0 to 1 (corner). Privileged: from the true ball and the camera pose after the
+  action, without the sensor's frame rate, delay, noise or misses, so that the reward follows the
+  head motion that earned it. Not in Joga: the search for the ball.
   """
-  command = _kick(env, command_name)
-  robot: Entity = env.scene[camera_cfg.name]
-  cam_pos = robot.data.body_link_pos_w[:, camera_cfg.body_ids].reshape(-1, 3)
-  cam_rot = matrix_from_quat(robot.data.body_link_quat_w[:, camera_cfg.body_ids].reshape(-1, 4))
-  box, in_front = project_sphere_box(camera, cam_pos, cam_rot, command.ball.data.root_link_pos_w, BALL_RADIUS)
-  visible = in_front & box_in_image(camera, box, min_box_px)
-  centering = torch.exp(-torch.square(box_center_distance(camera, box) / centering_std))
-  value = (1.0 - centering_weight) + centering_weight * centering
-  return command.before_kick.float() * torch.where(visible, value, 0.0)
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    camera_cfg: SceneEntityCfg = cfg.params["camera_cfg"]
+    names = camera_cfg.body_names
+    bodies = (names,) if isinstance(names, str) else tuple(names or ())
+    if len(bodies) != 1:
+      raise ValueError(f"ball_in_view needs one camera body (set per robot), got {names}.")
+    body = bodies[0]
+    self.occlusion = BallOcclusion(env, body, robot_name=camera_cfg.name)
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    camera: PinholeCamera,
+    camera_cfg: SceneEntityCfg,
+    min_box_px: float = 4.0,
+    centering_weight: float = 0.5,
+    centering_std: float = 0.5,
+  ) -> torch.Tensor:
+    command = _kick(env, command_name)
+    robot: Entity = env.scene[camera_cfg.name]
+    ball = command.ball.data.root_link_pos_w
+    cam_pos = robot.data.body_link_pos_w[:, camera_cfg.body_ids].reshape(-1, 3)
+    cam_rot = matrix_from_quat(robot.data.body_link_quat_w[:, camera_cfg.body_ids].reshape(-1, 4))
+    box, in_front = project_sphere_box(camera, cam_pos, cam_rot, ball, BALL_RADIUS)
+    visible = in_front & box_in_image(camera, box, min_box_px) & ~self.occlusion(cam_pos, ball, BALL_RADIUS)
+    centering = torch.exp(-torch.square(box_center_distance(camera, box) / centering_std))
+    value = (1.0 - centering_weight) + centering_weight * centering
+    return command.before_kick.float() * torch.where(visible, value, 0.0)
 
 
 def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
