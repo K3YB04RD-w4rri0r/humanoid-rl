@@ -19,6 +19,17 @@ strike, so that the kick is judged against the direction the ball had to take wh
 The robot is reset at its environment origin facing +x; the shot direction is randomized
 instead of the robot heading, which is equivalent on flat ground since every observation is
 in the robot frame.
+
+Vision: in a fraction of the episodes (ball_offview_fraction, set by the curriculum) the meeting
+point is placed off to a side (ball_offview_azimuth_range), out of the head camera's view with
+the head straight, so that the policy must turn its head (or body) to find the ball. The command
+does not tell the policy where the ball is: for a still ball v_cmd is constant until the ball is
+touched (the shot direction is sampled independently of the ball's position). A rolling ball
+turns v_cmd slowly as it moves (it points from the true ball to the goal), a weak cue to the
+ball's motion that is kept, as before vision.
+
+The command also logs the vision metrics (Metrics/kick/vision_*), from the actor's ball
+estimate (observations.ball_estimate, which registers itself as `vision`).
 """
 
 from __future__ import annotations
@@ -40,6 +51,8 @@ from .ball_motion import plan_launch, rolling_deceleration
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
   from mjlab.viewer.debug_visualizer import DebugVisualizer
+
+  from .observations import ball_estimate
 
 ROLL_DISTANCE_PER_SPEED_SQ = 0.15
 """m / (m/s)^2. A kicked ball stops after about 0.15 v^2 on the nominal turf contact
@@ -81,6 +94,29 @@ class KickCommand(CommandTerm):
     self.metrics["kick_quality"] = torch.zeros(n, device=device)
     self.metrics["commanded_speed"] = torch.zeros(n, device=device)
     self.metrics["goal_distance"] = torch.zeros(n, device=device)
+
+    # Vision. Per-step values are those the policy observed (the ball estimate of the previous
+    # step); a step is counted from the first one after the reset.
+    self.vision: ball_estimate | None = None
+    """The actor's ball estimate term: set by it when built (after this command)."""
+    head = self.robot.find_joints(cfg.head_yaw_joint)[0] if cfg.head_yaw_joint else []
+    self._head_yaw_joint = head[0] if len(head) == 1 else None
+    self._vision_steps = torch.zeros(n, device=device)
+    self._pre_kick_steps = torch.zeros(n, device=device)
+    self._visible_steps = torch.zeros(n, device=device)
+    self._had_frame = torch.zeros(n, dtype=torch.bool, device=device)
+    self._prev_visible = torch.zeros(n, dtype=torch.bool, device=device)
+    self._start_hidden = torch.zeros(n, dtype=torch.bool, device=device)
+    self._searching = torch.zeros(n, dtype=torch.bool, device=device)
+    self._search_time = torch.zeros(n, device=device)
+    self._searches = torch.zeros(n, device=device)
+    self._reacquired = torch.zeros(n, device=device)
+    self._reacquire_time = torch.zeros(n, device=device)
+    self._pos_err_sum = torch.zeros(n, device=device)
+    self._pos_err_steps = torch.zeros(n, device=device)
+    self._head_yaw_sum = torch.zeros(n, device=device)
+    for name in ("vision_visible_rate", "vision_seen", "vision_start_hidden", "head_yaw_abs_mean"):
+      self.metrics[name] = torch.zeros(n, device=device)
 
   @staticmethod
   def of(env: ManagerBasedRlEnv, name: str) -> KickCommand:
@@ -145,6 +181,69 @@ class KickCommand(CommandTerm):
     self.metrics["goal_scored"] = self.scored.float()
     self.metrics["kicked"] = self.kicked.float()
     self.metrics["kick_quality"] = self.kick_quality
+    self._update_vision_metrics()
+
+  def _update_vision_metrics(self) -> None:
+    """Accumulate the vision state the policy observed. A search starts at the episode's first frame
+    if it misses the ball, or when the ball is lost before the strike; it ends when the ball is seen
+    again (reacquired), or with the episode."""
+    vision = self.vision
+    if vision is None:
+      return
+    dt = self._env.step_dt
+    counting = self._env.episode_length_buf > 0
+    visible = vision.visible_now & counting
+    pre = self.before_kick & counting
+
+    self._vision_steps += counting.float()
+    self._pre_kick_steps += pre.float()
+    self._visible_steps += (pre & visible).float()
+
+    found = self._searching & visible
+    self._reacquired += found.float()
+    self._reacquire_time += torch.where(found, self._search_time, 0.0)
+    self._searching &= ~found
+    self._search_time = torch.where(self._searching & counting, self._search_time + dt, self._search_time)
+
+    first_frame = vision.frame & counting & ~self._had_frame
+    self._had_frame |= first_frame
+    self._start_hidden |= first_frame & ~visible
+    lost = pre & self._prev_visible & ~visible
+    begin = (first_frame & ~visible) | lost
+    self._searching |= begin
+    self._searches += begin.float()
+    self._search_time = torch.where(begin, 0.0, self._search_time)
+    self._prev_visible = torch.where(counting, visible, self._prev_visible)
+
+    tracked = counting & vision.has_seen
+    self._pos_err_sum += torch.where(tracked, vision.pos_err, 0.0)
+    self._pos_err_steps += tracked.float()
+    if self._head_yaw_joint is not None:
+      yaw = self.robot.data.joint_pos[:, self._head_yaw_joint].abs()
+      self._head_yaw_sum += torch.where(counting, yaw, 0.0)
+
+    self.metrics["vision_visible_rate"] = self._visible_steps / self._pre_kick_steps.clamp(min=1.0)
+    self.metrics["vision_seen"] = vision.has_seen.float()
+    self.metrics["vision_start_hidden"] = self._start_hidden.float()
+    self.metrics["head_yaw_abs_mean"] = self._head_yaw_sum / self._vision_steps.clamp(min=1.0)
+
+  def reset(self, env_ids: torch.Tensor | slice | None) -> dict[str, float]:
+    """Log the episodes' metrics; plus, over the finished episodes, the vision ratios whose
+    denominators vary by episode (left out when no episode has any, rather than logged as 0)."""
+    assert isinstance(env_ids, torch.Tensor)
+    extras: dict[str, float] = {}
+    if self.vision is not None and bool(self._vision_steps[env_ids].sum() > 0):
+      searches = float(self._searches[env_ids].sum())
+      reacquired = float(self._reacquired[env_ids].sum())
+      tracked = float(self._pos_err_steps[env_ids].sum())
+      if searches > 0:
+        extras["vision_reacquire_rate"] = reacquired / searches
+      if reacquired > 0:
+        extras["vision_time_to_reacquire_s"] = float(self._reacquire_time[env_ids].sum()) / reacquired
+      if tracked > 0:
+        extras["vision_filter_pos_err_m"] = float(self._pos_err_sum[env_ids].sum()) / tracked
+    extras.update(super().reset(env_ids))
+    return extras
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
     n, device = len(env_ids), self.device
@@ -155,6 +254,14 @@ class KickCommand(CommandTerm):
     # Meeting point in front of the robot, on the ground: where the ball waits, or rolls through.
     meet_x = sample_uniform(*cfg.ball_distance_range, (n,), device=device)
     meet_y = sample_uniform(*cfg.ball_lateral_range, (n,), device=device)
+    # Or, in a fraction of the episodes, at the same distance off to a side, out of view.
+    offview = torch.rand(n, device=device) < cfg.ball_offview_fraction
+    side = torch.where(torch.rand(n, device=device) < 0.5, -1.0, 1.0)
+    azimuth = side * sample_uniform(*cfg.ball_offview_azimuth_range, (n,), device=device)
+    meet_x, meet_y = (
+      torch.where(offview, meet_x * torch.cos(azimuth), meet_x),
+      torch.where(offview, meet_x * torch.sin(azimuth), meet_y),
+    )
     meeting = torch.stack((meet_x, meet_y, torch.full_like(meet_x, BALL_RADIUS)), dim=-1) + origins
     # Shot direction around the robot's forward axis, speed from the curriculum.
     angle = sample_uniform(-cfg.max_shot_angle, cfg.max_shot_angle, (n,), device=device)
@@ -189,6 +296,21 @@ class KickCommand(CommandTerm):
     self.kicked[env_ids] = False
     self.steps_since_kick[env_ids] = 0
     self.kick_quality[env_ids] = 0.0
+    for buffer in (
+      self._vision_steps,
+      self._pre_kick_steps,
+      self._visible_steps,
+      self._search_time,
+      self._searches,
+      self._reacquired,
+      self._reacquire_time,
+      self._pos_err_sum,
+      self._pos_err_steps,
+      self._head_yaw_sum,
+    ):
+      buffer[env_ids] = 0.0
+    for flag in (self._had_frame, self._prev_visible, self._start_hidden, self._searching):
+      flag[env_ids] = False
     self.metrics["commanded_speed"][env_ids] = speed
     self.metrics["goal_distance"][env_ids] = distance
 
@@ -263,6 +385,15 @@ class KickCommandCfg(CommandTermCfg):
   """m, meeting point ahead of the robot origin. Widened by the curriculum."""
   ball_lateral_range: tuple[float, float] = (-0.15, 0.15)
   """m, meeting point to the side of the robot."""
+  ball_offview_fraction: float = 0.0
+  """Fraction of the episodes whose meeting point is off to a side instead (ball_offview_azimuth_range),
+  at the sampled distance. Set by the curriculum."""
+  ball_offview_azimuth_range: tuple[float, float] = (math.radians(55.0), math.radians(95.0))
+  """rad, left or right of the robot's forward axis, for those episodes. The head camera sees about
+  50 degrees to each side with the head straight; turning the head (+-58 degrees) brings up to
+  about 108 degrees into view."""
+  head_yaw_joint: str | None = "aahead_yaw_joint"
+  """For the head_yaw_abs_mean metric (None: not logged)."""
   ball_rolls: bool = False
   """The ball rolls through the meeting point instead of waiting there. Set by the curriculum."""
   ball_heading_max: float = 0.0
