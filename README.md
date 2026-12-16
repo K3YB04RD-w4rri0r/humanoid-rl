@@ -21,9 +21,9 @@ uv run train Getup-Flat-K1 --env.scene.num-envs 4096           # K1 getting up (
 uv run train PlayFootball-Flat-K1 --env.scene.num-envs 4096    # K1 kicking a ball into a goal
 ```
 
-`PlayFootball-Flat-K1` follows Joga's shooting skill ([docs/literature-review.md](docs/literature-review.md)): the policy is commanded a ball velocity towards a goal, and a curriculum moves the ball from a kick in place to about 3 m away, then rolls it through a meeting point the robot must reach, faster and from wider directions. The policy sees the ball through a Kalman filter (position and velocity from noisy positions). TensorBoard shows the curriculum level (`Curriculum/kick_levels/level`) and the goal rate (`Metrics/kick/goal_scored`).
+`PlayFootball-Flat-K1` follows Joga's shooting skill ([docs/literature-review.md](docs/literature-review.md)): the policy is commanded a ball velocity towards a goal, and a curriculum moves the ball from a kick in place to about 3 m away, then rolls it through a meeting point the robot must reach, faster and from wider directions. The policy sees the ball through its head camera: a virtual camera boxes the ball as a detector would (25 Hz, 20 ms late, pixel and tilt noise, missed detections), the box is projected to the ground and fed to a Kalman filter (position and velocity), and the policy also gets whether the ball is seen now, was ever seen, and how long ago. It moves its head (22 actions) and is rewarded for keeping the ball in view; some episodes start with the ball off to a side, out of view. TensorBoard shows the curriculum level (`Curriculum/kick_levels/level`), the goal rate (`Metrics/kick/goal_scored`) and the vision metrics (`Metrics/kick/vision_*`, `Metrics/kick/head_yaw_abs_mean`).
 
-To train the rolling ball from a still-ball checkpoint (older observations), widen it first:
+To train the rolling ball from a still-ball checkpoint of the task without vision (older observations), widen it first. Not for the vision task: its observations (ball 9D, head joints) and actions (22) differ, so it trains from scratch.
 
 ```bash
 uv run python -m humanoid_rl.tasks.play_football.widen_checkpoint \
@@ -34,5 +34,6 @@ uv run train PlayFootball-Flat-K1 --env.scene.num-envs 4096 --agent.resume True 
 ```bash
 uv run python src/examples/check_football_assets.py            # ball physics and goal checks (CPU)
 uv run python src/examples/check_football_assets.py --view     # the K1, ball and goal in the MuJoCo viewer
+uv run python src/examples/check_ball_vision_loop.py           # head camera, filter, visible -> lost -> found, resets (CPU)
 CUDA_VISIBLE_DEVICES= uv run train PlayFootball-Flat-K1 --env.scene.num-envs 8 --agent.max-iterations 3  # wiring check on CPU, slow
 ```
