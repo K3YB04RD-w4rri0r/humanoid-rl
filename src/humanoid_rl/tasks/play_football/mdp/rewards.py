@@ -58,11 +58,18 @@ def ball_in_strike_zone(
 
 
 def face_ball(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-  """I_pre exp(-2 (1 - x)), x the forward component of the unit robot-to-ball vector."""
+  """I_pre exp(-2 (1 - x)) + (1 - I_pre), x the forward component of the unit robot-to-ball vector.
+
+  Not in Joga after the strike: Joga pays it only before (I_pre), so the strike ended it. In run
+  064ee048 (b3f8084) that loss was the largest cost of a strike, -1.5 to -3.8 per episode against
+  the same start without one (paired CPU test), never faded unlike the strike zone. Paid in full
+  once the ball is struck, it is no longer lost by kicking. The strike needs a clear contact
+  (KickCommandCfg.kick_min_speed_change), so a push cannot earn it.
+  """
   command = _kick(env, command_name)
   rel = _ball_in_yaw_frame(env, command)
   forward = rel[:, 0] / torch.clamp(torch.norm(rel, dim=-1), min=1e-6)
-  return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward))
+  return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward)) + command.kicked.float()
 
 
 class ball_out_of_view:
