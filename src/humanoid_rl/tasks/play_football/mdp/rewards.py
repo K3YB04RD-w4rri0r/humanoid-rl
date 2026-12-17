@@ -119,15 +119,16 @@ class ball_out_of_view:
 
 
 def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-  """(1 - I_pre) q exp(-2 |v_base,xy|): stay in place once the ball is gone.
+  """(1 - I_pre) exp(-2 |v_base,xy|): stay in place once the ball is gone. As in Joga.
 
-  Not in Joga: scaled by q, the kick quality (best ball velocity match of the kick window).
-  Unscaled, it paid up to about 600 per episode against 90 for a perfect strike, whatever the
-  strike: once the ball rolled, touching or blocking it and then freezing beat shooting.
+  Scaled by the kick quality q until 0f1da67, because touching or blocking the ball and then
+  freezing beat shooting. That also made every strike a loss while q was low: in run 422f9191 a
+  kick returned 3 to 8 less than no kick from the same start (paired CPU test). The strike now
+  requires a clear contact (KickCommandCfg.kick_min_speed_change) instead.
   """
   command = _kick(env, command_name)
   speed = torch.norm(command.robot.data.root_link_lin_vel_w[:, :2], dim=-1)
-  return command.kicked.float() * command.kick_quality * torch.exp(-2.0 * speed)
+  return command.kicked.float() * torch.exp(-2.0 * speed)
 
 
 def time_to_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:

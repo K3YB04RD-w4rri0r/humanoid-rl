@@ -88,10 +88,13 @@ class KickCommand(CommandTerm):
     self.scored_now = torch.zeros(n, dtype=torch.bool, device=device)
     """True on the step the goal is scored."""
     self.kicked = torch.zeros(n, dtype=torch.bool, device=device)
-    """Latched once a foot first pushes the ball harder than kick_force_threshold (the strike)."""
+    """Latched at the strike: a foot pushes the ball harder than kick_force_threshold and the ball's
+    velocity changes by more than kick_min_speed_change in that step (a clear contact)."""
     self.steps_since_kick = torch.zeros(n, dtype=torch.long, device=device)
     self.kick_quality = torch.zeros(n, device=device)
     """Best exit_velocity_match() of the kick window, latched: how well the ball was struck."""
+    self._ball_vel_prev = torch.zeros(n, 3, device=device)
+    """Ball velocity at the end of the previous policy step (or as placed at the reset)."""
 
     self.metrics["goal_scored"] = torch.zeros(n, device=device)
     self.metrics["kicked"] = torch.zeros(n, device=device)
@@ -177,7 +180,10 @@ class KickCommand(CommandTerm):
     # Runs once per policy step, after the rewards: rewards see the kick state of the
     # previous step (one step late, 20 ms).
     self.steps_since_kick += self.kicked.long()
-    self.kicked |= self.foot_struck_ball()
+    ball_vel = self.ball.data.root_link_lin_vel_w
+    speed_change = torch.norm((ball_vel - self._ball_vel_prev)[:, :2], dim=-1)
+    self._ball_vel_prev = ball_vel.clone()
+    self.kicked |= self.foot_struck_ball() & (speed_change > self.cfg.kick_min_speed_change)
     window_match = torch.where(self.in_kick_window, self.exit_velocity_match(), 0.0)
     self.kick_quality = torch.maximum(self.kick_quality, window_match)
     in_goal = self.ball_in_goal() & self.kicked
@@ -292,6 +298,7 @@ class KickCommand(CommandTerm):
     ball_quat = quat_from_euler_xyz(zeros, zeros, zeros)
     self.ball.write_root_link_pose_to_sim(torch.cat((ball_pos, ball_quat), dim=-1), env_ids=env_ids)
     self.ball.write_root_link_velocity_to_sim(ball_vel, env_ids=env_ids)
+    self._ball_vel_prev[env_ids] = ball_vel[:, :3]
     self.meeting_pos_w[env_ids] = meeting
 
     self.goal_pos_w[env_ids] = goal_pos
@@ -449,6 +456,13 @@ class KickCommandCfg(CommandTermCfg):
   kick_force_threshold: float = 10.0
   """N, foot-ball contact force that marks the strike. A 3 m/s strike on the 0.2 kg ball,
   about 10 ms long, pushes about 60 N; a foot brushing the ball pushes much less."""
+  kick_min_speed_change: float = 1.0
+  """m/s, change of the ball's ground velocity in the step of the contact that marks the strike. A
+  softer contact (a touch, a push) leaves the episode before the strike: it neither ends the
+  approach rewards nor earns the after-kick ones. Not in Joga. In run 422f9191 (counting any
+  contact) the median contact moved the ball at 0.6-0.7 m/s, against commands of 1.5-2.5 m/s; 17-30
+  % of exploratory contacts passed 1 m/s. A change rather than a speed, so that a contact with a
+  ball already rolling is judged by what the foot did."""
   kick_window_steps: int = 5
   """Policy steps (0.1 s at 50 Hz) after the strike during which the ball velocity is rewarded.
   Short, because a kicked ball slides and slows down quickly."""
