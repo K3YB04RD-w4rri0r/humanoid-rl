@@ -35,5 +35,8 @@ uv run train PlayFootball-Flat-K1 --env.scene.num-envs 4096 --agent.resume True 
 uv run python tests/check_football_assets.py            # ball physics and goal checks (CPU)
 uv run python tests/check_football_assets.py --view     # the K1, ball and goal in the MuJoCo viewer
 uv run python tests/check_ball_vision_loop.py           # head camera, filter, visible -> lost -> found, resets (CPU)
+uv run python tests/check_head_pitch_limit.py           # head-pitch limiter: off = unchanged, bounds, rate, resets (CPU)
 CUDA_VISIBLE_DEVICES= uv run train PlayFootball-Flat-K1 --env.scene.num-envs 8 --agent.max-iterations 3  # wiring check on CPU, slow
 ```
+
+Experimental, off by default: a head-pitch limiter keeps the pitch target 0.2 rad inside the joint stops and changes it at most 2 rad/s (`mdp/actions.py`; yaw and the other joints are left alone, `last_action` shows the applied target). `PlayFootball-Flat-K1-PitchLimit` is the task with it on, for training and play; with the base task, `--env.actions.joint-pos.head-pitch-limit True` (and `head-pitch-margin`, `head-pitch-rate`) turns it on in training. Same observations and actions: checkpoints load in both.

@@ -13,7 +13,6 @@ import math
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
-from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
@@ -97,12 +96,15 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   # Actions
   ##
 
+  # Joint position targets. Optionally (off by default, experimental) the head-pitch target is kept
+  # off the joint stops and its rate limited (mdp.HeadPitchLimitedJointPositionActionCfg).
   actions: dict[str, ActionTermCfg] = {
-    "joint_pos": JointPositionActionCfg(
+    "joint_pos": mdp.HeadPitchLimitedJointPositionActionCfg(
       entity_name="robot",
       actuator_names=(".*",),  # Set per-robot.
       scale=0.5,  # Set per-robot.
       use_default_offset=True,
+      head_pitch_joint="",  # Set per-robot.
     )
   }
 
