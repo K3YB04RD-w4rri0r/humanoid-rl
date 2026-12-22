@@ -68,7 +68,7 @@ class kick_curriculum:
     if env.common_step_counter > 0:
       command = KickCommand.of(env, command_name)
       self.episodes += len(env_ids)
-      self.goals += int(command.scored[env_ids].sum())
+      self.goals += int(command.scored[env_ids].sum()) # defines success 
 
     if self.episodes >= min_episodes:
       self.last_rate = self.goals / self.episodes
