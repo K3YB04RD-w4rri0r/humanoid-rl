@@ -1,7 +1,9 @@
 # Copied from 66Leslie/booster-mjlab at 3c5b8e1 (src/mjlab_playground/tasks/getup/config/k1/env_cfgs.py).
 # Apache License 2.0, see src/humanoid_rl/tasks/getup/LICENSE.booster-mjlab. Lineage: mujocolab/mjlab_playground (Apache-2.0).
 # Changed: imports point to this package; joint and body names follow Booster's K1_22dof.xml;
-# metrics for spin, speed, ground impacts, power, flight and time to stand; 12 s episodes (was 8 s).
+# metrics for spin, speed, ground impacts, power, flight and time to stand; 12 s episodes (was 8 s);
+# calm get-up: action scale 0.25 (was 0.6), ramped penalties for spin, hard ground hits, flight and
+# torque, and the power cap back on.
 """Booster K1 getup environment configuration."""
 
 from mjlab.envs import ManagerBasedRlEnvCfg
@@ -23,6 +25,29 @@ _TORSO_HEIGHT = 0.543
 _HIP_HEIGHT = 0.466
 _FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
 _SETTLE_STEPS = 50
+_WEIGHT_N = 19.67 * 9.81  # K1_22dof.xml total mass (kg) times gravity: about 193 N.
+
+# Calm get-up penalties at full strength. Each ramps up from a tenth of this by iteration 2500.
+_PENALTY_WEIGHTS = {
+  "trunk_spin": -0.05,
+  "ground_impact": -0.05,
+  "airborne": -1.0,
+  "joint_torques_l2": -1e-5,
+}
+
+
+def _ramp(reward_name: str, weight: float) -> CurriculumTermCfg:
+  return CurriculumTermCfg(
+    func=mdp.reward_curriculum,
+    params={
+      "reward_name": reward_name,
+      "stages": [
+        {"step": 0, "weight": 0.1 * weight},
+        {"step": 1500 * 24, "weight": 0.5 * weight},
+        {"step": 2500 * 24, "weight": weight},
+      ],
+    },
+  )
 
 
 def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
@@ -129,6 +154,28 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg.rewards["action_rate_l2"].weight = -0.005
   cfg.rewards["joint_vel_l2"].weight = 0.0
 
+  # Calm get-up: smaller moves, and penalties that leave slow moves free.
+  cfg.actions["joint_pos"].scale = 0.25  # Largest joint move per step (rad), was 0.6.
+  settle = {"settle_steps": _SETTLE_STEPS}
+  cfg.rewards["trunk_spin"] = RewardTermCfg(func=mdp.trunk_spin_cost, weight=0.0, params={"threshold": 2.0, **settle})
+  cfg.rewards["ground_impact"] = RewardTermCfg(
+    func=mdp.body_impact_cost,
+    weight=0.0,
+    params={
+      "sensor_name": ground_contact_cfg.name,
+      "foot_body_names": _FEET,
+      "threshold": _WEIGHT_N,
+      "scale": _WEIGHT_N,
+      **settle,
+    },
+  )
+  cfg.rewards["airborne"] = RewardTermCfg(
+    func=mdp.airborne_cost, weight=0.0, params={"sensor_name": ground_contact_cfg.name, **settle}
+  )
+  cfg.rewards["joint_torques_l2"] = RewardTermCfg(func=mdp.joint_torques_l2, weight=0.0)
+  for name, weight in _PENALTY_WEIGHTS.items():
+    cfg.rewards[name].weight = 0.1 * weight
+
   # K1 has no waist joint, so supine recovery needs larger full-body swings for
   # longer than T1. Keep the getup reward simple, but delay regularization.
   cfg.curriculum = {
@@ -157,6 +204,19 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
         ],
       },
     ),
+    # Episode ends when motor power, sum |torque * joint speed|, goes over the threshold (W).
+    "energy_threshold": CurriculumTermCfg(
+      func=mdp.termination_curriculum,
+      params={
+        "termination_name": "energy",
+        "stages": [
+          {"step": 1500 * 24, "params": {"threshold": 3600.0}},
+          {"step": 2500 * 24, "params": {"threshold": 2400.0}},
+          {"step": 3500 * 24, "params": {"threshold": 1200.0}},
+        ],
+      },
+    ),
+    **{f"{name}_weight": _ramp(name, weight) for name, weight in _PENALTY_WEIGHTS.items()},
   }
 
   if play:

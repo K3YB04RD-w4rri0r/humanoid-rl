@@ -12,9 +12,16 @@ import torch
 from mjlab.entity import Entity
 from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from mjlab.sensor import ContactSensor
 
-from .rewards import _is_at_desired_height, _is_upright
+from .rewards import (
+  _airborne,
+  _is_at_desired_height,
+  _is_upright,
+  _non_foot_ids,
+  _past_settle,
+  _peak_ground_force,
+  _trunk_spin,
+)
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -22,16 +29,11 @@ if TYPE_CHECKING:
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
 
-def _past_settle(env: ManagerBasedRlEnv, settle_steps: int) -> torch.Tensor:
-  return env.episode_length_buf > settle_steps
-
-
 def trunk_ang_speed(
   env: ManagerBasedRlEnv, settle_steps: int = 0, asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG
 ) -> torch.Tensor:
   """Trunk spin speed (rad/s)."""
-  asset: Entity = env.scene[asset_cfg.name]
-  return torch.norm(asset.data.root_link_ang_vel_w, dim=-1) * _past_settle(env, settle_steps)
+  return _trunk_spin(env, asset_cfg) * _past_settle(env, settle_steps)
 
 
 def trunk_lin_speed(
@@ -55,25 +57,16 @@ def mechanical_power(
 
 
 class body_ground_force:
-  """Largest ground contact force on one non-foot body (N), over the step's physics substeps.
-
-  Needs a robot-vs-terrain contact sensor with one primary per body and ``history_length`` set.
-  """
+  """Largest ground force on one non-foot body (N), over the step's physics substeps."""
 
   def __init__(self, cfg: MetricsTermCfg, env: ManagerBasedRlEnv):
-    sensor: ContactSensor = env.scene[cfg.params["sensor_name"]]
-    feet = set(cfg.params["foot_body_names"])
-    keep = [i for i, name in enumerate(sensor.primary_names) if name not in feet]
-    self._keep = torch.tensor(keep, device=env.device, dtype=torch.long)
+    self._body_ids = _non_foot_ids(env, cfg.params["sensor_name"], cfg.params["foot_body_names"])
 
   def __call__(
     self, env: ManagerBasedRlEnv, sensor_name: str, foot_body_names: tuple[str, ...], settle_steps: int = 0
   ) -> torch.Tensor:
-    del foot_body_names
-    force_history = env.scene[sensor_name].data.force_history  # [B, N, H, 3]
-    assert force_history is not None
-    peak = torch.norm(force_history[:, self._keep], dim=-1).amax(dim=(1, 2))
-    return peak * _past_settle(env, settle_steps)
+    del foot_body_names  # Resolved in __init__.
+    return _peak_ground_force(env, sensor_name, self._body_ids) * _past_settle(env, settle_steps)
 
 
 class airborne_fraction:
@@ -89,11 +82,9 @@ class airborne_fraction:
     self._airborne[ids] = 0.0
 
   def __call__(self, env: ManagerBasedRlEnv, sensor_name: str, settle_steps: int = 0) -> torch.Tensor:
-    found = env.scene[sensor_name].data.found  # [B, N]
-    assert found is not None
     counted = _past_settle(env, settle_steps).float()
     self._steps += counted
-    self._airborne += counted * (found.sum(dim=-1) == 0).float()
+    self._airborne += counted * _airborne(env, sensor_name).float()
     return self._airborne / self._steps.clamp(min=1.0)
 
 

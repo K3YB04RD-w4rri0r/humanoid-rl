@@ -1,6 +1,6 @@
 # Copied from 66Leslie/booster-mjlab at 3c5b8e1 (src/mjlab_playground/tasks/getup/mdp/rewards.py).
 # Apache License 2.0, see src/humanoid_rl/tasks/getup/LICENSE.booster-mjlab. Lineage: mujocolab/mjlab_playground (Apache-2.0).
-# Changed: imports point to this package.
+# Changed: imports point to this package; penalties for trunk spin, hard ground hits and flight.
 """Reward functions for the getup task."""
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from mjlab.entity import Entity
 from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
+from mjlab.sensor import ContactSensor
 from mjlab.tasks.velocity.mdp.rewards import self_collision_cost  # noqa: F401
 from mjlab.utils.lab_api.string import resolve_matching_names_values
 
@@ -126,3 +127,77 @@ class getup_success:
     )
     self._stood_up = torch.maximum(self._stood_up, standing)
     return self._stood_up
+
+
+##
+# Calm get-up: penalties for spin, hard ground hits and flight. Each skips the first
+# ``settle_steps`` steps, while the robot drops and lands with the policy switched off.
+##
+
+
+def _past_settle(env: ManagerBasedRlEnv, settle_steps: int) -> torch.Tensor:
+  return env.episode_length_buf > settle_steps
+
+
+def _trunk_spin(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> torch.Tensor:
+  asset: Entity = env.scene[asset_cfg.name]
+  return torch.norm(asset.data.root_link_ang_vel_w, dim=-1)
+
+
+def _non_foot_ids(env: ManagerBasedRlEnv, sensor_name: str, foot_body_names: tuple[str, ...]) -> torch.Tensor:
+  sensor: ContactSensor = env.scene[sensor_name]
+  ids = [i for i, name in enumerate(sensor.primary_names) if name not in set(foot_body_names)]
+  return torch.tensor(ids, device=env.device, dtype=torch.long)
+
+
+def _peak_ground_force(env: ManagerBasedRlEnv, sensor_name: str, body_ids: torch.Tensor) -> torch.Tensor:
+  """Largest ground force on one of ``body_ids`` (N), over the step's physics substeps.
+
+  Needs a robot-vs-terrain contact sensor with one primary per body and ``history_length`` set.
+  """
+  force_history = env.scene[sensor_name].data.force_history  # [B, N, H, 3]
+  assert force_history is not None
+  return torch.norm(force_history[:, body_ids], dim=-1).amax(dim=(1, 2))
+
+
+def _airborne(env: ManagerBasedRlEnv, sensor_name: str) -> torch.Tensor:
+  """True where no robot body touches the ground."""
+  found = env.scene[sensor_name].data.found  # [B, N]
+  assert found is not None
+  return found.sum(dim=-1) == 0
+
+
+def trunk_spin_cost(
+  env: ManagerBasedRlEnv,
+  threshold: float,
+  settle_steps: int = 0,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Squared trunk spin speed above ``threshold`` (rad/s); free below it."""
+  excess = torch.clamp(_trunk_spin(env, asset_cfg) - threshold, min=0.0)
+  return torch.square(excess) * _past_settle(env, settle_steps)
+
+
+class body_impact_cost:
+  """Squared ground force on a non-foot body above ``threshold``, in units of ``scale`` (both N)."""
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    self._body_ids = _non_foot_ids(env, cfg.params["sensor_name"], cfg.params["foot_body_names"])
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    sensor_name: str,
+    foot_body_names: tuple[str, ...],
+    threshold: float,
+    scale: float,
+    settle_steps: int = 0,
+  ) -> torch.Tensor:
+    del foot_body_names  # Resolved in __init__.
+    excess = torch.clamp(_peak_ground_force(env, sensor_name, self._body_ids) - threshold, min=0.0) / scale
+    return torch.square(excess) * _past_settle(env, settle_steps)
+
+
+def airborne_cost(env: ManagerBasedRlEnv, sensor_name: str, settle_steps: int = 0) -> torch.Tensor:
+  """1 on a step with no robot body touching the ground (jumps, flips, kip-ups)."""
+  return (_airborne(env, sensor_name) & _past_settle(env, settle_steps)).float()
