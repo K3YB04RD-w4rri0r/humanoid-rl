@@ -1,7 +1,8 @@
 """Performance-driven kick curriculum.
 
 One difficulty ladder for all environments. Each level sets how far the ball (the meeting
-point) is from the robot, the commanded ball speeds, and whether and how the ball rolls. The
+point) is from the robot, the commanded ball speeds, whether and how the ball rolls, and how
+often it starts off to a side, out of the head camera's view. The
 level moves up when the goal rate of the episodes finished at the current level is high, and
 down when it is low, so the task stays reachable: early on, a nearby ball and slow commands;
 then the robot must walk to the ball and strike harder (Joga raises the commanded speed by
@@ -34,6 +35,7 @@ class KickLevel(TypedDict):
   ball_rolls: bool
   ball_heading_max: float
   ball_arrival_speed_range: tuple[float, float]
+  ball_offview_fraction: float
 
 
 class kick_curriculum:
@@ -88,4 +90,5 @@ class kick_curriculum:
       "speed_max": torch.tensor(stage["speed_range"][1]),
       "ball_arrival_speed_max": torch.tensor(stage["ball_arrival_speed_range"][1]),
       "ball_heading_max": torch.tensor(stage["ball_heading_max"]),
+      "ball_offview_fraction": torch.tensor(stage["ball_offview_fraction"]),
     }

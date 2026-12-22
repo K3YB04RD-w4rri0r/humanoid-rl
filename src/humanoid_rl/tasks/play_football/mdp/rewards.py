@@ -11,11 +11,17 @@ from typing import TYPE_CHECKING
 
 import torch
 from mjlab.entity import Entity
+from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactSensor
-from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
+from mjlab.utils.lab_api.math import matrix_from_quat, quat_apply_inverse, yaw_quat
+
+from humanoid_rl.assets.football import BALL_RADIUS
+from humanoid_rl.perception.ball_projection import PinholeCamera
+from humanoid_rl.perception.virtual_camera import box_center_distance, box_in_image, project_sphere_box
 
 from .commands import KickCommand
+from .occlusion import BallOcclusion
 
 if TYPE_CHECKING:
   from mjlab.envs.manager_based_rl_env import ManagerBasedRlEnv
@@ -52,23 +58,84 @@ def ball_in_strike_zone(
 
 
 def face_ball(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-  """I_pre exp(-2 (1 - x)), x the forward component of the unit robot-to-ball vector."""
+  """I_pre exp(-2 (1 - x)) + (1 - I_pre), x the forward component of the unit robot-to-ball vector.
+
+  Not in Joga after the strike: Joga pays it only before (I_pre), so the strike ended it. In run
+  064ee048 (b3f8084) that loss was the largest cost of a strike, -1.5 to -3.8 per episode against
+  the same start without one (paired CPU test), never faded unlike the strike zone. Paid in full
+  once the ball is struck, it is no longer lost by kicking. The strike needs a clear contact
+  (KickCommandCfg.kick_min_speed_change), so a push cannot earn it.
+  """
   command = _kick(env, command_name)
   rel = _ball_in_yaw_frame(env, command)
   forward = rel[:, 0] / torch.clamp(torch.norm(rel, dim=-1), min=1e-6)
-  return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward))
+  return command.before_kick.float() * torch.exp(-2.0 * (1.0 - forward)) + command.kicked.float()
+
+
+class ball_out_of_view:
+  """I_pre s (1 - v ((1 - w) + w exp(-(c / std)^2))): a cost (negative weight) while the policy should
+  be looking for the ball, or keeping it in view.
+
+  v: the true ball's box lies inside the head camera's image (as the virtual camera's detector
+  requires) and nothing hides its centre (BallOcclusion: the robot's body, the goal); c: the box's
+  distance from the image centre, 0 to 1 (corner). Privileged: from the true ball and the camera
+  pose after the action, without the sensor's frame rate, delay, noise or misses.
+
+  s, when it applies: until the policy has seen the ball (the actor's has_seen), and whenever the
+  ball is further than release_distance from the robot. Once the ball was seen and is close, the
+  cost is off: there, in kicking posture, the ball lies under the camera's view, and keeping it in
+  view would pull the robot away from the strike zone (seen in runs eaa19320 and 9eddf06a).
+
+  A cost rather than a bonus: it is zero when the policy does what is asked, so it adds no value to
+  waiting before the strike, and approaching the ball never loses it. Not in Joga.
+  """
+
+  def __init__(self, cfg: RewardTermCfg, env: ManagerBasedRlEnv):
+    camera_cfg: SceneEntityCfg = cfg.params["camera_cfg"]
+    names = camera_cfg.body_names
+    bodies = (names,) if isinstance(names, str) else tuple(names or ())
+    if len(bodies) != 1:
+      raise ValueError(f"ball_out_of_view needs one camera body (set per robot), got {names}.")
+    self.occlusion = BallOcclusion(env, bodies[0], robot_name=camera_cfg.name)
+
+  def __call__(
+    self,
+    env: ManagerBasedRlEnv,
+    command_name: str,
+    camera: PinholeCamera,
+    camera_cfg: SceneEntityCfg,
+    release_distance: float = 1.0,
+    min_box_px: float = 4.0,
+    centering_weight: float = 0.5,
+    centering_std: float = 0.5,
+  ) -> torch.Tensor:
+    command = _kick(env, command_name)
+    robot: Entity = env.scene[camera_cfg.name]
+    ball = command.ball.data.root_link_pos_w
+    cam_pos = robot.data.body_link_pos_w[:, camera_cfg.body_ids].reshape(-1, 3)
+    cam_rot = matrix_from_quat(robot.data.body_link_quat_w[:, camera_cfg.body_ids].reshape(-1, 4))
+    box, in_front = project_sphere_box(camera, cam_pos, cam_rot, ball, BALL_RADIUS)
+    visible = in_front & box_in_image(camera, box, min_box_px) & ~self.occlusion(cam_pos, ball, BALL_RADIUS)
+    centering = torch.exp(-torch.square(box_center_distance(camera, box) / centering_std))
+    in_view = torch.where(visible, (1.0 - centering_weight) + centering_weight * centering, 0.0)
+
+    seen = command.vision.has_seen if command.vision is not None else torch.ones_like(visible)
+    far = torch.norm((ball - command.robot.data.root_link_pos_w)[:, :2], dim=-1) > release_distance
+    applies = command.before_kick & (~seen | far)
+    return applies.float() * (1.0 - in_view)
 
 
 def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-  """(1 - I_pre) q exp(-2 |v_base,xy|): stay in place once the ball is gone.
+  """(1 - I_pre) exp(-2 |v_base,xy|): stay in place once the ball is gone. As in Joga.
 
-  Not in Joga: scaled by q, the kick quality (best ball velocity match of the kick window).
-  Unscaled, it paid up to about 600 per episode against 90 for a perfect strike, whatever the
-  strike: once the ball rolled, touching or blocking it and then freezing beat shooting.
+  Scaled by the kick quality q until 0f1da67, because touching or blocking the ball and then
+  freezing beat shooting. That also made every strike a loss while q was low: in run 422f9191 a
+  kick returned 3 to 8 less than no kick from the same start (paired CPU test). The strike now
+  requires a clear contact (KickCommandCfg.kick_min_speed_change) instead.
   """
   command = _kick(env, command_name)
   speed = torch.norm(command.robot.data.root_link_lin_vel_w[:, :2], dim=-1)
-  return command.kicked.float() * command.kick_quality * torch.exp(-2.0 * speed)
+  return command.kicked.float() * torch.exp(-2.0 * speed)
 
 
 def time_to_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:

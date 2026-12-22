@@ -4,14 +4,15 @@ Robot-independent base configuration; config/<robot>/env_cfgs.py fills in the ro
 
 Design follows Joga's shooting skill (Narula et al., MIT, appendix B): the policy is commanded
 a ball velocity, observes the ball in its own frame, and outputs joint position targets at
-50 Hz. Simulation only for now: no perception model, no pushes, no robot randomization.
+50 Hz. The ball is perceived through a virtual head camera (geometric detector boxes, projected
+to the ground, through a Kalman filter): the policy moves its head to find and keep the ball in
+view. No pushes, no robot randomization.
 """
 
 import math
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.envs.mdp import dr
-from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
@@ -48,22 +49,36 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     "joint_vel": ObservationTermCfg(func=mdp.joint_vel_rel, noise=Unoise(n_min=-1.5, n_max=1.5)),
     "actions": ObservationTermCfg(func=mdp.last_action),
     "kick_command": ObservationTermCfg(func=mdp.generated_commands, params={"command_name": "kick"}),
-    # Stand-in for a camera and its tracker: noisy ball positions through a Kalman filter, which
-    # gives the ball velocity too (mdp.ball_estimate). Joga's DR baseline used 0.12 m of noise
-    # for a perception pipeline; 3 cm keeps the task learnable without one. accel_noise_density
-    # tuned on synthetic rolls and kicks: about 0.17 m/s of velocity error on a rolling ball, and
-    # 0.26 s to follow a 3 m/s strike (higher values follow faster but are noisier).
+    # The head camera and its tracker (mdp.ball_estimate): detector boxes from a virtual camera
+    # (25 Hz, 20 ms late, 1 px and 1 deg of error, 5 % of misses), projected to the ground, through
+    # a Kalman filter that gives the ball velocity too. Plus whether the ball is seen now, was seen
+    # at all, and how long ago. The measurement std follows the projection error measured by
+    # src/examples/ball_projection_errors.py with 1 px and 1 deg (median 2 cm at 1 m, 18 cm at
+    # 3 m, 45 cm at 5 m): 2 cm + 2 cm/m^2 d^2. accel_noise_density tuned on synthetic rolls and
+    # kicks with 3 cm measurements: about 0.17 m/s of velocity error on a rolling ball, and 0.26 s
+    # to follow a 3 m/s strike (higher values follow faster but are noisier).
     "ball_estimate": ObservationTermCfg(
       func=mdp.ball_estimate,
-      params={"measurement_std": 0.03, "accel_noise_density": 1.0, "initial_velocity_std": 2.0},
+      params={
+        "camera": None,  # Set per-robot: a VirtualCameraCfg.
+        "camera_body": "",  # Set per-robot: the body whose frame is the camera's optical frame.
+        "measurement_std": 0.02,
+        "measurement_std_per_m2": 0.02,
+        "accel_noise_density": 1.0,
+        "initial_velocity_std": 2.0,
+        "time_since_seen_max": 2.0,
+        "command_name": "kick",
+      },
     ),
   }
 
   # The critic sees the same terms without noise, the true ball position instead of the
-  # estimate (same layout as before the estimate, so older critics still load), plus
-  # privileged state.
+  # estimate, plus privileged state. And what the actor knows of the ball (seen now, ever, how
+  # long ago), which the returns depend on when the ball is out of view. It is read from the
+  # actor's ball_estimate, computed just before (the actor group comes first).
   critic_terms = {
     **{name: term for name, term in actor_terms.items() if name != "ball_estimate"},
+    "vision": ObservationTermCfg(func=mdp.vision_flags, params={"command_name": "kick"}),
     "ball_pos": ObservationTermCfg(func=mdp.ball_pos_b),
     "base_lin_vel": ObservationTermCfg(func=mdp.base_lin_vel),
     "ball_lin_vel": ObservationTermCfg(func=mdp.ball_lin_vel_b),
@@ -81,12 +96,15 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   # Actions
   ##
 
+  # Joint position targets. Optionally (off by default, experimental) the head-pitch target is kept
+  # off the joint stops and its rate limited (mdp.HeadPitchLimitedJointPositionActionCfg).
   actions: dict[str, ActionTermCfg] = {
-    "joint_pos": JointPositionActionCfg(
+    "joint_pos": mdp.HeadPitchLimitedJointPositionActionCfg(
       entity_name="robot",
       actuator_names=(".*",),  # Set per-robot.
       scale=0.5,  # Set per-robot.
       use_default_offset=True,
+      head_pitch_joint="",  # Set per-robot.
     )
   }
 
@@ -139,6 +157,17 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       params={**kick, "zone": (0.1, 0.0)},  # Set per-robot.
     ),
     "face_ball": RewardTermCfg(func=mdp.face_ball, weight=1.0, params=kick),
+    # Vision: a cost until the ball is first seen, and while it is far and out of view (not in Joga).
+    "ball_out_of_view": RewardTermCfg(
+      func=mdp.ball_out_of_view,
+      weight=-0.5,
+      params={
+        **kick,
+        "camera": None,  # Set per-robot: a PinholeCamera.
+        "camera_cfg": SceneEntityCfg("robot", body_names=()),  # Set per-robot: the camera body.
+        "release_distance": 1.0,
+      },
+    ),
     "still_after_kick": RewardTermCfg(func=mdp.still_after_kick, weight=2.0, params=kick),
     "time_to_kick": RewardTermCfg(func=mdp.time_to_kick, weight=-0.25, params=kick),
     "goal_scored": RewardTermCfg(func=mdp.goal_scored, weight=2.0, params=kick),
@@ -193,14 +222,17 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   # distance follows the speed (KickCommand). Then the ball rolls through the meeting point:
   # first slowly and towards the goal (the robot follows it), nearby; then faster, across the
   # shot and from ahead, as far. Arrival speeds start at 0 (a ball that stops at the meeting
-  # point) at every rolling level.
-  def still(distance_max: float, speed: tuple[float, float]) -> mdp.KickLevel:
+  # point) at every rolling level. A growing fraction of the still-ball episodes starts with the
+  # ball off to a side, out of view (KickCommandCfg.ball_offview_azimuth_range); a fixed one of
+  # the rolling-ball episodes.
+  def still(distance_max: float, speed: tuple[float, float], offview: float) -> mdp.KickLevel:
     return {
       "ball_distance_range": (0.3, distance_max),
       "speed_range": speed,
       "ball_rolls": False,
       "ball_heading_max": 0.0,
       "ball_arrival_speed_range": (0.0, 0.0),
+      "ball_offview_fraction": offview,
     }
 
   def rolling(distance_max: float, heading_max_deg: float, arrival_speed_max: float) -> mdp.KickLevel:
@@ -210,6 +242,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       "ball_rolls": True,
       "ball_heading_max": math.radians(heading_max_deg),
       "ball_arrival_speed_range": (0.0, arrival_speed_max),
+      "ball_offview_fraction": 0.25,
     }
 
   curriculum = {
@@ -218,12 +251,12 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       params={
         "command_name": "kick",
         "levels": [
-          still(0.6, (1.5, 2.5)),
-          still(0.8, (1.5, 3.0)),
-          still(1.2, (2.0, 3.5)),
-          still(1.8, (2.0, 4.0)),
-          still(2.4, (2.5, 5.0)),
-          still(3.0, (3.0, 6.0)),
+          still(0.6, (1.5, 2.5), 0.1),
+          still(0.8, (1.5, 3.0), 0.2),
+          still(1.2, (2.0, 3.5), 0.3),
+          still(1.8, (2.0, 4.0), 0.4),
+          still(2.4, (2.5, 5.0), 0.5),
+          still(3.0, (3.0, 6.0), 0.5),
           rolling(1.5, 30.0, 0.5),
           rolling(2.0, 60.0, 1.0),
           rolling(2.5, 90.0, 1.5),

@@ -1,16 +1,28 @@
 """Booster K1 play-football environment configuration."""
 
 from mjlab.envs import ManagerBasedRlEnvCfg
-from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
 
-from humanoid_rl.assets.booster_k1 import K1_ACTION_SCALE, get_k1_robot_cfg
+from humanoid_rl.assets.booster_k1 import (
+  HEAD_CAMERA_FOVY_DEG,
+  HEAD_CAMERA_RESOLUTION,
+  K1_ACTION_SCALE,
+  get_k1_robot_cfg,
+)
+from humanoid_rl.perception.ball_projection import PinholeCamera
+from humanoid_rl.perception.virtual_camera import VirtualCameraCfg
+from humanoid_rl.tasks.play_football.mdp import HeadPitchLimitedJointPositionActionCfg
 from humanoid_rl.tasks.play_football.play_football_env_cfg import make_play_football_env_cfg
 
-# The head is not part of the action: its actuators hold the default pose (no camera to aim).
-_ACTUATED = (".*_hip_.*", ".*_knee_.*", ".*_ankle_.*", ".*_shoulder_.*", ".*_elbow_.*")
+# Every joint, the head included: the policy aims the head camera at the ball (22 actions).
+_ACTUATED = (".*_hip_.*", ".*_knee_.*", ".*_ankle_.*", ".*_shoulder_.*", ".*_elbow_.*", r"aahead_.*_joint")
 _FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
+_HEAD_CAMERA = PinholeCamera(*HEAD_CAMERA_RESOLUTION, HEAD_CAMERA_FOVY_DEG)
+_HEAD_PITCH_JOINT = "aahead_pitch_joint"
+"""Range -0.314 to 0.794 rad in K1_22dof.xml."""
+_HEAD_CAMERA_BODY = "head_booster_stereo_rgb_link"
+"""Its frame is the camera's optical frame (x right, y down, z forward): see booster_k1._add_head_camera."""
 
 # Joga's sizes are for a G1, pelvis about 0.79 m high when standing; the K1's trunk is at
 # 0.543 m (booster_k1.HOME_KEYFRAME). Lengths below are scaled by about 0.7 unless noted.
@@ -32,7 +44,8 @@ _POSE_STD = {
   r".*_hip_yaw_joint": 0.1,
   r".*_ankle_roll_joint": 0.15,
   r".*_(shoulder|elbow)_.*_joint": 0.5,
-  r"aahead_.*_joint": 0.1,
+  # Wide: the head turns to look for the ball (yaw +-58 deg, pitch -18 to +45 deg).
+  r"aahead_.*_joint": 0.9,
 }
 
 
@@ -90,7 +103,9 @@ def _contact_sensors() -> tuple[ContactSensorCfg, ...]:
   )
 
 
-def booster_k1_play_football_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def booster_k1_play_football_env_cfg(play: bool = False, head_pitch_limit: bool = False) -> ManagerBasedRlEnvCfg:
+  """head_pitch_limit: experimental, keep the head-pitch target 0.2 rad inside the joint stops and
+  change it at most 2 rad/s (mdp.HeadPitchLimitedJointPositionActionCfg). Off by default."""
   cfg = make_play_football_env_cfg()
 
   cfg.scene.entities = {"robot": get_k1_robot_cfg(), **cfg.scene.entities}
@@ -98,9 +113,17 @@ def booster_k1_play_football_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
   cfg.viewer.body_name = "trunk"
 
   joint_pos_action = cfg.actions["joint_pos"]
-  assert isinstance(joint_pos_action, JointPositionActionCfg)
+  assert isinstance(joint_pos_action, HeadPitchLimitedJointPositionActionCfg)
   joint_pos_action.actuator_names = _ACTUATED
-  joint_pos_action.scale = {k: v for k, v in K1_ACTION_SCALE.items() if "head" not in k}
+  joint_pos_action.scale = dict(K1_ACTION_SCALE)
+  joint_pos_action.head_pitch_joint = _HEAD_PITCH_JOINT
+  joint_pos_action.head_pitch_limit = head_pitch_limit
+
+  ball_estimate = cfg.observations["actor"].terms["ball_estimate"]
+  ball_estimate.params.update(camera=VirtualCameraCfg(camera=_HEAD_CAMERA), camera_body=_HEAD_CAMERA_BODY)
+  cfg.rewards["ball_out_of_view"].params.update(
+    camera=_HEAD_CAMERA, camera_cfg=SceneEntityCfg("robot", body_names=(_HEAD_CAMERA_BODY,))
+  )
 
   trunk = SceneEntityCfg("robot", body_names=("trunk",))
   feet = SceneEntityCfg("robot", body_names=_FEET)
