@@ -1,10 +1,12 @@
 # Copied from 66Leslie/booster-mjlab at 3c5b8e1 (src/mjlab_playground/tasks/getup/config/k1/env_cfgs.py).
 # Apache License 2.0, see src/humanoid_rl/tasks/getup/LICENSE.booster-mjlab. Lineage: mujocolab/mjlab_playground (Apache-2.0).
-# Changed: imports point to this package; joint and body names follow Booster's K1_22dof.xml.
+# Changed: imports point to this package; joint and body names follow Booster's K1_22dof.xml;
+# metrics for spin, speed, ground impacts, power, flight and time to stand; 12 s episodes (was 8 s).
 """Booster K1 getup environment configuration."""
 
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.sensor import ContactMatch, ContactSensorCfg
@@ -19,6 +21,8 @@ from humanoid_rl.tasks.getup.mdp.actions import (
 # Derived from the K1 standing/getup calibration in the MotrixLab scene.
 _TORSO_HEIGHT = 0.543
 _HIP_HEIGHT = 0.466
+_FEET = ("left_ankle_roll_link", "right_ankle_roll_link")
+_SETTLE_STEPS = 50
 
 
 def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
@@ -26,7 +30,7 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg = make_getup_env_cfg()
 
   cfg.scene.entities = {"robot": get_k1_robot_cfg()}
-  cfg.episode_length_s = 8.0
+  cfg.episode_length_s = 12.0  # Long enough that a slow get-up still earns most of the standing reward.
 
   cfg.observations["actor"].terms["base_ang_vel"].func = mdp.base_ang_vel
   cfg.observations["actor"].terms["base_ang_vel"].params = {}
@@ -45,6 +49,16 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     history_length=4,
   )
   cfg.scene.sensors = (cfg.scene.sensors or ()) + (self_collision_cfg,)
+
+  ground_contact_cfg = ContactSensorCfg(
+    name="ground_contact",
+    primary=ContactMatch(mode="body", pattern=".*", entity="robot"),
+    secondary=ContactMatch(mode="body", pattern="terrain"),
+    fields=("found", "force"),
+    reduce="netforce",
+    history_length=4,  # One policy step of physics substeps (decimation).
+  )
+  cfg.scene.sensors = cfg.scene.sensors + (ground_contact_cfg,)
 
   cfg.rewards["self_collisions"] = RewardTermCfg(
     func=mdp.self_collision_cost,
@@ -73,6 +87,21 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     },
   )
   cfg.metrics["getup_success"].params["desired_height"] = _TORSO_HEIGHT
+  settle = {"settle_steps": _SETTLE_STEPS}
+  cfg.metrics["peak_trunk_ang_speed"] = MetricsTermCfg(func=mdp.trunk_ang_speed, reduce="max", params=settle)
+  cfg.metrics["peak_trunk_lin_speed"] = MetricsTermCfg(func=mdp.trunk_lin_speed, reduce="max", params=settle)
+  cfg.metrics["peak_power"] = MetricsTermCfg(func=mdp.mechanical_power, reduce="max", params=settle)
+  cfg.metrics["peak_body_ground_force"] = MetricsTermCfg(
+    func=mdp.body_ground_force,
+    reduce="max",
+    params={"sensor_name": ground_contact_cfg.name, "foot_body_names": _FEET, **settle},
+  )
+  cfg.metrics["airborne_fraction"] = MetricsTermCfg(
+    func=mdp.airborne_fraction, reduce="last", params={"sensor_name": ground_contact_cfg.name, **settle}
+  )
+  cfg.metrics["time_to_stand"] = MetricsTermCfg(
+    func=mdp.time_to_stand, reduce="last", params={**cfg.metrics["getup_success"].params}
+  )
 
   cfg.rewards["posture"].params["std"] = {
     r".*_hip_roll_joint": 0.08,
@@ -94,8 +123,8 @@ def booster_k1_getup_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg.events["reset_fallen_or_standing"].params["fall_height"] = 0.65
 
   assert isinstance(cfg.actions["joint_pos"], SettleRelativeJointPositionActionCfg)
-  cfg.actions["joint_pos"].settle_steps = 50
-  cfg.terminations["energy"].params["settle_steps"] = 50
+  cfg.actions["joint_pos"].settle_steps = _SETTLE_STEPS
+  cfg.terminations["energy"].params["settle_steps"] = _SETTLE_STEPS
   cfg.terminations["energy"].params["threshold"] = float("inf")
   cfg.rewards["action_rate_l2"].weight = -0.005
   cfg.rewards["joint_vel_l2"].weight = 0.0

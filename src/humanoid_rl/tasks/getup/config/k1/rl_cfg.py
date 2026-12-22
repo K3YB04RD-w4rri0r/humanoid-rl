@@ -1,6 +1,7 @@
 # Copied from 66Leslie/booster-mjlab at 3c5b8e1 (src/mjlab_playground/tasks/getup/config/k1/rl_cfg.py).
 # Apache License 2.0, see src/humanoid_rl/tasks/getup/LICENSE.booster-mjlab. Lineage: mujocolab/mjlab_playground (Apache-2.0).
-# Changed: imports point to this package; logger defaults to tensorboard (was wandb).
+# Changed: imports point to this package; logger defaults to tensorboard (was wandb); 6000 iterations
+# (was 3000), so every curriculum stage runs.
 """RL configuration for Booster K1 getup task."""
 
 from mjlab.rl import (
@@ -47,5 +48,5 @@ def booster_k1_getup_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
     logger="tensorboard",
     save_interval=50,
     num_steps_per_env=24,
-    max_iterations=3_000,
+    max_iterations=6_000,
   )
