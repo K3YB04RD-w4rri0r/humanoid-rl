@@ -1,9 +1,9 @@
 """Check the football ball and goal in plain MuJoCo (CPU, runs on macOS).
 
 Runs the ball tests Joga calibrated against (FIFA turf tests), plus a shot into the goal:
-  uv run python src/examples/check_football_assets.py
+  uv run python tests/check_football_assets.py
 Opens the K1, the ball and the goal in the MuJoCo viewer:
-  uv run python src/examples/check_football_assets.py --view
+  uv run python tests/check_football_assets.py --view
 
 Simulation settings match the K1 tasks: 5 ms timestep, elliptic cones, impratio 10.
 """

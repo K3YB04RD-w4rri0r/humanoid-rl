@@ -32,8 +32,8 @@ uv run train PlayFootball-Flat-K1 --env.scene.num-envs 4096 --agent.resume True 
 ```
 
 ```bash
-uv run python src/examples/check_football_assets.py            # ball physics and goal checks (CPU)
-uv run python src/examples/check_football_assets.py --view     # the K1, ball and goal in the MuJoCo viewer
-uv run python src/examples/check_ball_vision_loop.py           # head camera, filter, visible -> lost -> found, resets (CPU)
+uv run python tests/check_football_assets.py            # ball physics and goal checks (CPU)
+uv run python tests/check_football_assets.py --view     # the K1, ball and goal in the MuJoCo viewer
+uv run python tests/check_ball_vision_loop.py           # head camera, filter, visible -> lost -> found, resets (CPU)
 CUDA_VISIBLE_DEVICES= uv run train PlayFootball-Flat-K1 --env.scene.num-envs 8 --agent.max-iterations 3  # wiring check on CPU, slow
 ```

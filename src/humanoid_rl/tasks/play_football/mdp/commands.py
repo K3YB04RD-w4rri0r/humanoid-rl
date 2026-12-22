@@ -58,7 +58,7 @@ if TYPE_CHECKING:
 
 ROLL_DISTANCE_PER_SPEED_SQ = 0.15
 """m / (m/s)^2. A kicked ball stops after about 0.15 v^2 on the nominal turf contact
-(measured by src/examples/check_football_assets.py: 4 m/s -> 2.4 m, 5 m/s -> 3.7 m)."""
+(measured by tests/check_football_assets.py: 4 m/s -> 2.4 m, 5 m/s -> 3.7 m)."""
 
 
 class KickCommand(CommandTerm):

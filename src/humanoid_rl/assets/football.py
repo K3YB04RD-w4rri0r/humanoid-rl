@@ -6,7 +6,7 @@ the values below are typical of size-1 balls, to be revised if the real ball is 
 
 Ball contact parameters: Joga (Narula et al., MIT), appendix Table VIII, where they were
 calibrated for a size-5 ball against FIFA turf tests. On our smaller, lighter ball they are a
-starting point, checked with src/examples/check_football_assets.py.
+starting point, checked with tests/check_football_assets.py.
 """
 
 import mujoco

@@ -20,7 +20,7 @@ the world's z = 0 plane (flat terrain). Pixel coordinates are continuous, the im
 [0, width] x [0, height].
 
 Ported from the NumPy reference (ball_projection.PinholeCamera.sphere_center_ray, ball_on_ground),
-which src/examples/check_ball_vision_loop.py checks it against.
+which tests/check_ball_vision_loop.py checks it against.
 """
 
 from __future__ import annotations

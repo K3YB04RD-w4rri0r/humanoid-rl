@@ -17,9 +17,9 @@ Deterministic checks (seeded; the environment checks turn the camera's noise and
 
 Checks perception and filtering only: it says nothing about a learned search behaviour.
 
-  uv run python src/examples/check_ball_vision_loop.py                 # all, about 1 min
-  uv run python src/examples/check_ball_vision_loop.py --only camera filter episode
-  uv run python src/examples/check_ball_vision_loop.py --samples 600   # more reference scenes
+  uv run python tests/check_ball_vision_loop.py                 # all, about 1 min
+  uv run python tests/check_ball_vision_loop.py --only camera filter episode
+  uv run python tests/check_ball_vision_loop.py --samples 600   # more reference scenes
 Writes a summary to logs/perception/check_ball_vision_loop.json; exits 1 if a check fails.
 """
 
@@ -138,7 +138,7 @@ def check_reference(rng: np.random.Generator, samples: int) -> None:
   print(f"reference: {samples} rendered scenes (segmentation boxes), as in ball_projection_errors.py")
   import mujoco
 
-  sys.path.insert(0, str(Path(__file__).resolve().parent))
+  sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/examples"))
   import ball_projection_errors as ref  # noqa: E402
 
   model = ref.build_model()
