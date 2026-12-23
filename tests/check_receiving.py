@@ -704,8 +704,17 @@ def check_returns(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   rate, outcome and approach terms are the real ones."""
   print("returns: discounted, gamma 0.99")
   command.cfg.fixed_level = 0
-  script = Script(env, command)
   manager = env.reward_manager
+  # Real motion term, joints far beyond their limits: capped.
+  robot = env.scene["robot"]
+  joints = robot.data.default_joint_pos + 10.0
+  robot.write_joint_state_to_sim(joints, torch.zeros_like(joints))
+  env.sim.forward()
+  motion = manager.get_term_cfg("motion_cost")
+  check("the motion cost is capped at 1", bool((motion.func(env, **motion.params) == 1.0).all()))
+  check("its weight is -1: at most 1 per s", motion.weight == -1.0)
+  env.reset()
+  script = Script(env, command)
   rates = {"gaze": 0.0, "motion": 0.0}
   saved = {}
   for name, key in (("gaze", "gaze"), ("motion_cost", "motion")):
@@ -752,43 +761,40 @@ def check_returns(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
     )
     return total["all"] - total["approach"], offset, outcome(command), end
 
+  cap = 150.0
+  env.action_manager.action[:, 0] = 1000.0
+  env.action_manager.prev_action[:] = 0.0
+  check("the action rate penalty is capped at 150", bool((R.action_rate_capped(env) == cap).all()))
+  check("its weight is -0.005: at most 0.75 per s", manager.get_term_cfg("action_rate").weight == -0.005)
+
   results: dict[str, list[float]] = {}
-  for regime, action_rate in (("start", 25.0), ("end", 14.0)):
-    moving = {"motion": 0.08}
-    cases: tuple[tuple[str, dict[str, float], float, dict[str, Any], tuple[float, float]], ...] = (
+  # Start: measured on the 151-iteration policy with its noise (std 1.06), raw action rate 60 and
+  # motion 0.57 per s. Worst: every cap reached, 1.85 per s.
+  for regime, action_rate, motion_rate in (("std 1.0", 60.0, 0.57), ("worst", 1000.0, 1.0)):
+    worst = regime == "worst"
+    costs = {"gaze": 0.1, "motion": motion_rate}
+    cases: tuple[tuple[str, dict[str, float], dict[str, Any], tuple[float, float]], ...] = (
       (
         "immediate fall or forbidden contact",
-        moving,
-        action_rate,
+        costs,
         {"events": {0: {"ball": (0.6, 0.02, -1.0), "other": 3.0}}},
-        (-2.007, -2.004),
+        (-5.019, -5.037),
       ),
-      ("still until the time-out", {"motion": 0.03}, 0.0, {"touch": 999}, (-0.187, -0.187)),
-      (
-        "valid contact, control broken",
-        moving,
-        action_rate,
-        {"events": {50: {"ball": (0.2, 0.0, 0.9)}}},
-        (0.168, 0.280),
-      ),
-      ("successful reception", moving, action_rate, {}, (2.464, 2.576)),
+      ("still until the time-out", costs, {"touch": 999}, (-1.815, -3.340)),
+      ("valid contact, control broken", costs, {"events": {50: {"ball": (0.2, 0.0, 0.9)}}}, (-0.485, -1.383)),
+      ("successful reception", costs, {}, (1.811, 0.913)),
     )
-    for name, costs, raw, kwargs, expected in cases:
-      rates.update(gaze=0.0, motion=0.0)
-      rates.update(costs)
-      value, _, how, end = returns(raw, **kwargs)
-      want = expected[0] if regime == "start" else expected[1]
+    for name, case_costs, kwargs, expected in cases:
+      rates.update(case_costs)
+      value, _, how, end = returns(action_rate, **kwargs)
+      want = expected[1] if worst else expected[0]
       results.setdefault(name, []).append(value)
       check(f"{regime}: {name} = {want:+.3f}", abs(value - want) <= 0.005, f"{value:+.4f} ({how}, step {end})")
 
-  rates.update(gaze=0.1, motion=0.1)
-  worst, *_ = returns(25.0, touch=999)
-  # -0.45/s over 200 discounted steps, then -1. (The plan says about -0.53: an arithmetic slip.)
-  check("waiting at the worst costs: -0.915, still far above a fall", abs(worst + 0.915) <= 0.005, f"{worst:+.3f}")
   rates.update(gaze=0.0, motion=0.0)
   free, *_ = returns(0.0, touch=999)
   check("waiting at no cost is still negative", free < -0.1, f"{free:+.3f}")
-  for i, regime in enumerate(("start", "end")):
+  for i, regime in enumerate(("std 1.0", "worst")):
     order = [results[n][i] for n in results]
     check(f"{regime}: fall < still < partial < success", all(a < b for a, b in zip(order, order[1:], strict=False)))
   for name, (func, params) in saved.items():
