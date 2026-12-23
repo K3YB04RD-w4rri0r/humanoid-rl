@@ -243,7 +243,7 @@ class ReceiveCommand(CommandTerm):
     """exp(-(s / s_max)^2) on the window's steps before the first break, else 0."""
     self.success_now = flags()
     self.penalty_now = reals()
-    """2, 1 or 0.5 on the step of a failed end, else 0."""
+    """5, 1 or 0.5 on the step of a failed end, else 0."""
     self.approach = reals()
     """gamma Phi(s') - Phi(s) of the foot approach potential, this step."""
     self.phi = reals()
@@ -434,7 +434,7 @@ class ReceiveCommand(CommandTerm):
     max_speed = self.max_ball_speed.clamp(min=1e-6)
     self.retention = torch.where(holding & ~fatal, torch.exp(-torch.square(torch.norm(vel, dim=-1) / max_speed)), 0.0)
     self.success_now = ending & (outcome == SUCCESS)
-    penalty = torch.where(fatal, 2.0, torch.where(outcome == CONTROL_BROKEN, 0.5, 1.0))
+    penalty = torch.where(fatal, 5.0, torch.where(outcome == CONTROL_BROKEN, 0.5, 1.0))
     self.penalty_now = torch.where(ending & (outcome != SUCCESS), penalty, 0.0)
 
     phi = torch.where(self.done, 0.0, self.potential())

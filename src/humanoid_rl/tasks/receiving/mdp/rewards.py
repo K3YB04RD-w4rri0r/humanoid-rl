@@ -34,7 +34,7 @@ def reception_success(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor
 
 
 def reception_failure(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
-  """2, 1 or 0.5 once (over dt); use a negative weight."""
+  """5, 1 or 0.5 once (over dt); use a negative weight."""
   return ReceiveCommand.of(env, command_name).penalty_now / env.step_dt
 
 
