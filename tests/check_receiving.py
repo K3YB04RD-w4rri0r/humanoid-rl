@@ -423,16 +423,20 @@ def reception(
   events: dict[int, dict] | None = None,
   on_step: Callable[[int, torch.Tensor, torch.Tensor], None] | None = None,
   speed: float = 1.0,
+  s_first: float | None = None,
 ) -> int:
-  """A level-0 trial: the ball rolls in, the left foot touches it at step `touch`, and it then sits at
-  `held`. `events` overrides step arguments by index. Returns the terminal step (of env 0)."""
+  """A level-0 trial: the ball rolls in, the left foot touches it at step `touch` (the ball then going
+  at s_first, default s_out), goes at s_out the step after, where it is judged, and then sits at `held`.
+  `events` overrides step arguments by index. Returns the terminal step (of env 0)."""
   script.start(speed=speed)
   for k in range(steps):
     kwargs: dict[str, Any]
     if k < touch:
       kwargs = {"ball": (0.6 - 0.01 * k, 0.02, -speed)}
     elif k == touch:
-      kwargs = {"ball": (0.2, 0.02, -s_out), "feet": (20.0, 0.0)}
+      kwargs = {"ball": (0.2, 0.02, -(s_out if s_first is None else s_first)), "feet": (20.0, 0.0)}
+    elif k == touch + 1:
+      kwargs = {"ball": (0.2, 0.02, -s_out)}
     else:
       kwargs = {"ball": held}
     merged: dict[str, Any] = {**kwargs, **(events or {}).get(k, {})}
@@ -468,9 +472,9 @@ def check_rules(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
 
   result = run()
   check(
-    "clean reception: success at step 70, each pulse once, retention from 41",
+    "clean reception: success at step 70, deceleration paid once at 33, retention from 41",
     result == ("success", 70)
-    and paid.get("first_deceleration") == [32]
+    and paid.get("first_deceleration") == [33]
     and paid.get("success") == [70]
     and paid.get("retention") == list(range(41, 71))
     and "failure" not in paid,
@@ -518,6 +522,79 @@ def check_rules(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   check("incoming below 0.55 m/s does not count", result == ("timeout", 199), str(result))
   result = run(events={32: {"ball": (0.2, 0.0, -0.5), "feet": (1.9, 0.0)}})
   check("under 2 N is not a contact", result == ("timeout", 199), str(result))
+  # The speed is judged one step after the first contact.
+  result = run(s_first=0.85, s_out=0.5)
+  check(
+    "damping spread over two steps counts",
+    result == ("success", 70) and paid.get("first_deceleration") == [33],
+    str(result),
+  )
+  result = run(s_first=0.97, s_out=0.94, held=(0.2, 0.0, 0.3))
+  check(
+    "damping only at the third step is too late", result == ("timeout", 199) and not paid.get("success"), str(result)
+  )
+  result = run(s_first=0.97, s_out=0.94)
+  check("natural braking over two steps does not count", "first_deceleration" not in paid, str(result))
+  on_ball = {"ball": (0.2, 0.02, -0.5), "feet": (20.0, 0.0)}
+  result = run(events={33: on_ball})
+  check("the same foot still on the ball at the next step counts", result == ("success", 70), str(result))
+  result = run(events={33: {**on_ball, "feet": (20.0, 20.0)}})
+  check(
+    "second foot at the next step: invalid",
+    result == ("timeout", 199) and "first_deceleration" not in paid,
+    str(result),
+  )
+  result = run(events={33: {**on_ball, "other": 3.0}})
+  check(
+    "another body at the next step: terminal, no credit",
+    result == ("other_body", 33) and "first_deceleration" not in paid,
+    str(result),
+  )
+  for at, end, expected in ((198, 236, "success"), (199, 237, "success")):
+    result = run(touch=at, steps=260)
+    check(
+      f"contact at step {at}: judged the step after, window past the 4 s",
+      result == (expected, end) and paid.get("first_deceleration") == [at + 1],
+      str(result),
+    )
+  for at, end in ((198, 199), (199, 200)):
+    result = run(touch=at, steps=260, s_out=0.97)
+    check(f"invalid contact at step {at}: time-out once judged", result == ("timeout", end), str(result))
+  # The critic's state: seen from the contact, valid once the grace is over.
+  states: dict[int, list[float]] = {}
+
+  def watch(k: int, done: torch.Tensor, reward: torch.Tensor) -> None:
+    record(k, done, reward)
+    states[k] = R.receive_state(env)[0, :2].tolist()
+
+  reception(script, on_step=watch)
+  check(
+    "receive_state: pending then seen, valid after the grace",
+    states[31] == [0, 0] and states[32] == [1, 0] and states[33] == [1, 0] and states[41] == [1, 1],
+    f"{states[32]}, {states[41]}",
+  )
+  # Reset of one environment while its contact is pending.
+  script.start()
+  for _ in range(32):
+    script.step((0.5, 0.02, -1.0))
+  script.step((0.2, 0.02, -0.7), feet=(20.0, 0.0))
+  env.reset(env_ids=torch.tensor([0]))
+  command._ball_speed_prev[0] = 1.0
+  script.step((0.2, 0.02, -0.5))
+  credit = script.term("first_deceleration")
+  check(
+    "partial reset of a pending contact: cleared, the others judged",
+    float(credit[0]) == 0
+    and bool((credit[1:] > 0).all())
+    and not bool(command.touched[0])
+    and not bool(command.judged[0]),
+    f"env 0 {float(credit[0]):.3f}, env 1 {float(credit[1]):.3f}",
+  )
+  # A contact that ends the episode at its first step is not judged: no s_out in the logs.
+  reception(script, events={32: {**on_ball, "other": 3.0}})
+  log = command._episode_log(torch.tensor([0]))
+  check("not judged: s_in logged, not s_out", "touch_s_in" in log and "touch_s_out" not in log)
+
   result = run(events={10: {"ball": (0.5, 0.0, -1.0), "other": 3.0}})
   check(
     "another body, even before the foot: ends at once",
@@ -536,6 +613,12 @@ def check_rules(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   check(
     "pin: foot 2 cm above the ball and over it",
     result == ("pin", 32) and "first_deceleration" not in paid,
+    str(result),
+  )
+  result = run(events={33: {"ball": (0.02, 0.1, -0.5), "feet": (20.0, 0.0)}})
+  check(
+    "pin at the step after the contact: terminal, no credit",
+    result == ("pin", 33) and "first_deceleration" not in paid,
     str(result),
   )
   script.robot.data.body_link_pos_w[:] = lifted
@@ -595,6 +678,12 @@ def check_rules(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
 
   result = fall_at(70)
   check("fall on the success step: a fall", result == ("fall", 70) and "success" not in paid, str(result))
+  result = fall_at(33)
+  check(
+    "fall at the step after the contact: no deceleration credit",
+    result == ("fall", 33) and "first_deceleration" not in paid,
+    str(result),
+  )
   result = fall_at(32)
   check(
     "fall at the contact: no deceleration credit",
@@ -680,9 +769,9 @@ def check_returns(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
         moving,
         action_rate,
         {"events": {50: {"ball": (0.2, 0.0, 0.9)}}},
-        (0.175, 0.287),
+        (0.168, 0.280),
       ),
-      ("successful reception", moving, action_rate, {}, (2.471, 2.583)),
+      ("successful reception", moving, action_rate, {}, (2.464, 2.576)),
     )
     for name, costs, raw, kwargs, expected in cases:
       rates.update(gaze=0.0, motion=0.0)
@@ -931,6 +1020,7 @@ def episode_record(env: ManagerBasedRlEnv, command: R.ReceiveCommand, i: int, re
   touched, seen = bool(command.touched[i]), int(command.first_seen_step[i]) >= 0
   steps = int(command.step[i]) + 1
   tracked = float(command.tracked_steps[i])
+  judged = bool(command.judged[i])
   return {
     "outcome": R.OUTCOMES[int(command.outcome[i]) - 1],
     "level": int(command.episode_level[i]),
@@ -941,8 +1031,8 @@ def episode_record(env: ManagerBasedRlEnv, command: R.ReceiveCommand, i: int, re
     "valid": bool(command.valid_touch[i]),
     "second_touch": bool(command.second_touch[i]),
     "s_in": float(command.s_in[i]) if touched else None,
-    "s_out": float(command.s_out[i]) if touched else None,
-    "damped_fraction": 1 - float(command.s_out[i]) / max(float(command.s_in[i]), 1e-6) if touched else None,
+    "s_out": float(command.s_out[i]) if judged else None,
+    "damped_fraction": 1 - float(command.s_out[i]) / max(float(command.s_in[i]), 1e-6) if judged else None,
     "left_foot": int(command.touch_foot[i]) == command.left_column if touched else None,
     "lateral_face": float(command.lateral_face[i]) >= R.LATERAL_FACE if touched else None,
     "touch_time_s": (int(command.touch_step[i]) + 1) * env.step_dt if touched else None,

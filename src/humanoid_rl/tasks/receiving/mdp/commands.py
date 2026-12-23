@@ -3,8 +3,10 @@
 ReceiveCommand holds the whole trial state, one per environment. Each episode draws a launch (the
 ball rolls through a meeting point ahead of the robot) from its level, then follows the trial:
 
-  first foot contact  valid if the ball came in fast enough (s_in >= 0.55 m/s) and that step
-                      removed enough of its horizontal speed (absolute and fraction of s_in)
+  first foot contact  pending for one step: a contact lasts about two policy steps, so it is judged on
+                      the step after it (once). Valid if the ball came in fast enough (s_in, the speed
+                      before the contact, >= 0.55 m/s) and enough of it is gone by then (s_out, absolute
+                      and fraction of s_in), with one foot on the ball, and not the other one next
   grace               the same foot may stay on the ball for a few steps; a second foot, a new
                       contact after a gap, or a contact after the grace ends the gesture
   control window      starts the step after the grace; at each step the ball must be in a disc ahead
@@ -209,8 +211,12 @@ class ReceiveCommand(CommandTerm):
     self.touch_step = steps(-1)
     self.touch_foot = steps(-1)
     self.touch_pos_w = reals(3)
+    self.judged = flags()
+    """The step after the first contact was reached: s_out and valid_touch are set."""
+    self.touch_both = flags()
+    """Both feet were on the ball at the first contact step."""
     self.valid_touch = flags()
-    """The first contact step passed the speed thresholds, with one foot."""
+    """The first contact passed the speed thresholds, with one foot."""
     self.failed = flags()
     """The gesture can no longer succeed (latched)."""
     self.second_touch = flags()
@@ -232,7 +238,7 @@ class ReceiveCommand(CommandTerm):
     self._ball_speed_prev = reals()
     # Per step, read by the rewards.
     self.decel_fraction = reals()
-    """Fraction of s_in removed, on the step of a valid first contact, else 0."""
+    """Fraction of s_in removed, on the step a first contact is judged valid, else 0."""
     self.retention = reals()
     """exp(-(s / s_max)^2) on the window's steps before the first break, else 0."""
     self.success_now = flags()
@@ -365,18 +371,27 @@ class ReceiveCommand(CommandTerm):
     self.touch_foot = torch.where(first, foot, self.touch_foot)
     self.touch_pos_w = torch.where(first[:, None], pos, self.touch_pos_w)
     self.s_in = torch.where(first, self._ball_speed_prev, self.s_in)
-    self.s_out = torch.where(first, speed, self.s_out)
-    drop = self._ball_speed_prev - speed
+    self.touch_both |= first & both
+    self._record_first_contact(first, foot, pos)
+
+    # The first contact is judged once, on the step after it. A fall, another body or a pin on
+    # either of the two steps ends the episode without credit.
+    decide = (self.touch_step >= 0) & (k == self.touch_step + 1) & ~self.done
+    fatal = fell | other_body | pinning
+    self.judged |= decide
+    self.s_out = torch.where(decide, speed, self.s_out)
+    drop = self.s_in - speed
     valid = (
-      first
-      & ~both
-      & (self._ball_speed_prev >= MIN_INCOMING_SPEED)
+      decide
+      & ~fatal
+      & ~self.touch_both
+      & ~other_foot
+      & (self.s_in >= MIN_INCOMING_SPEED)
       & (drop >= self.min_drop)
-      & (drop >= self.min_drop_fraction * self._ball_speed_prev)
+      & (drop >= self.min_drop_fraction * self.s_in)
     )
     self.valid_touch |= valid
-    self.failed |= first & ~valid
-    self._record_first_contact(first, foot, pos)
+    self.failed |= decide & ~valid
     self._ball_speed_prev = speed
 
     # Control window: the steps touch + grace + 1 to touch + grace + window, if it opens.
@@ -395,8 +410,9 @@ class ReceiveCommand(CommandTerm):
     drift = torch.norm((pos - self.touch_pos_w)[:, :2], dim=-1)
     self.ball_drift_max = torch.where(in_window, torch.maximum(self.ball_drift_max, drift), self.ball_drift_max)
 
-    # Terminals, in order of priority.
-    pending = opens & (since < self.window)
+    # Terminals, in order of priority. A window in progress, or a contact still to be judged, holds
+    # back the time-out.
+    pending = first | (opens & (since < self.window))
     ends = (
       (FALL, fell),
       (OTHER_BODY, other_body),
@@ -414,8 +430,7 @@ class ReceiveCommand(CommandTerm):
     self.done |= ending
     self.fell |= fell
 
-    fatal = fell | other_body | pinning
-    self.decel_fraction = torch.where(valid & ~fatal, (drop / self.s_in.clamp(min=1e-6)).clamp(0.0, 1.0), 0.0)
+    self.decel_fraction = torch.where(valid, (drop / self.s_in.clamp(min=1e-6)).clamp(0.0, 1.0), 0.0)
     max_speed = self.max_ball_speed.clamp(min=1e-6)
     self.retention = torch.where(holding & ~fatal, torch.exp(-torch.square(torch.norm(vel, dim=-1) / max_speed)), 0.0)
     self.success_now = ending & (outcome == SUCCESS)
@@ -522,8 +537,9 @@ class ReceiveCommand(CommandTerm):
 
     s_in, s_out = self.s_in[ids], self.s_out[ids]
     mean("touch_s_in", s_in, touched)
-    mean("touch_s_out", s_out, touched)
-    mean("touch_damped_fraction", 1.0 - s_out / s_in.clamp(min=1e-6), touched)
+    judged = self.judged[ids]
+    mean("touch_s_out", s_out, judged)
+    mean("touch_damped_fraction", 1.0 - s_out / s_in.clamp(min=1e-6), judged)
     mean("touch_left_foot", (self.touch_foot[ids] == self.left_column).float(), touched)
     mean("touch_lateral_face", (self.lateral_face[ids] >= LATERAL_FACE).float(), touched)
     mean("touch_time_s", (self.touch_step[ids] + 1) * self._env.step_dt, touched)
@@ -628,6 +644,8 @@ class ReceiveCommand(CommandTerm):
       self.done,
       self.fell,
       self.touch_pos_w,
+      self.judged,
+      self.touch_both,
       self.valid_touch,
       self.failed,
       self.second_touch,
