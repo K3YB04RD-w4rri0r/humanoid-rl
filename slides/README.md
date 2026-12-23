@@ -48,3 +48,9 @@ L’extraction conserve l’axe `step` d’origine. Les runs de tir couvrent 0 �
 - La fiche locale de Joga attribue les 24 pas par itération au tableau IV. Le budget d’environ 8 milliards de pas est calculé jusqu’au dernier palier de réception du tableau VII.
 - Le pipeline pitch a ensuite mesuré, à 4 000 itérations, une consigne appliquée proche de la borne la plupart du temps malgré la protection de la tête. Le coût quadratique du correctif a été testé sur CPU. Son effet après entraînement reste à mesurer.
 - Les données transmises ne ventilent pas les scores du tir long par seed et n’identifient pas le checkpoint du balayage de bruit en réception. Les notes signalent ces deux limites.
+
+## Vérification de livraison
+
+Build réussi. Les 25 slides ont été contrôlées dans Chrome DevTools en 16:9 à 1 280 × 720, avec et sans révélations pour les schémas de l’acteur et du critique. Les courbes, les formules, la lecture des quatre vidéos et le suivi des notes en mode présentateur ont été vérifiés. Les consoles projection et présentateur étaient sans erreur ni avertissement.
+
+L’exportateur intégré a affiché son aperçu. La génération du PDF reste à vérifier. Les résultats scientifiques sont documentés à partir des sources, sans nouvelle exécution des expériences.
