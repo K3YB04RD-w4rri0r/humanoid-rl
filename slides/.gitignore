@@ -1,0 +1,5 @@
+.cache/
+.pnpm-store/
+node_modules/
+dist/
+slides-export.pdf
