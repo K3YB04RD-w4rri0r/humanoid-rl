@@ -872,7 +872,7 @@ def check_curriculum(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
     command.outcome[:successes] = R.SUCCESS
     command.fell[:] = False
     command.fell[n - falls :] = True
-    term(env, ids, "receive", min_episodes=n)
+    term(env, ids, "receive", min_episodes=n, demote_blocks=2)
     env.command_manager.reset(ids)
 
   block(n)
@@ -891,10 +891,15 @@ def check_curriculum(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   check("level 2 randomizes the friction", ranges[2] == (0.014, 0.028), str(ranges))
   block(0)
   block(0)
-  check("two bad blocks demote", command.global_level == 1)
+  check("few successes do not demote", command.global_level == 2)
   block(n, falls=n // 2)
   block(n, falls=n // 2)
-  check("many falls demote", command.global_level == 0)
+  check("many falls demote", command.global_level == 1)
+  block(0, falls=n // 2)
+  block(0)
+  block(0, falls=n // 2)
+  check("a block with few falls resets the demotion", command.global_level == 1)
+  block(0, falls=n // 2)
   block(0)
   block(0)
   check("level 0 is the first", command.global_level == 0)

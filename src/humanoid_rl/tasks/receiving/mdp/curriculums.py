@@ -15,9 +15,11 @@ if TYPE_CHECKING:
 
 class receive_curriculum:
   """One level for all environments, from the outcomes of disjoint blocks of at least min_episodes
-  finished episodes of that level. Two blocks in a row move it: up at >= promote_success with
-  <= promote_falls, down at < demote_success or > demote_falls. Also sets the ball friction of
-  the level (the reset event applies it, before the command launches the ball)."""
+  finished episodes of that level. Two blocks in a row at >= promote_success with
+  <= promote_falls move it up; demote_blocks in a row at > demote_falls move it down. Few successes
+  do not: a new level starts near 10 %, and going back after two blocks (about 40 iterations) left
+  no time to learn it. Also sets the ball friction of the level (the reset event applies it, before
+  the command launches the ball)."""
 
   def __init__(self, cfg: CurriculumTermCfg, env: ManagerBasedRlEnv):
     self.episodes = self.successes = self.falls = 0
@@ -39,8 +41,8 @@ class receive_curriculum:
     min_episodes: int = 2000,
     promote_success: float = 0.65,
     promote_falls: float = 0.15,
-    demote_success: float = 0.25,
     demote_falls: float = 0.30,
+    demote_blocks: int = 20,
   ) -> dict[str, torch.Tensor]:
     # Called before the reset: the command still holds the finished episodes. A reset that
     # interrupts an episode (no outcome) does not count.
@@ -55,13 +57,13 @@ class receive_curriculum:
         self.fall_rate = self.falls / self.episodes
         self.episodes = self.successes = self.falls = 0
         promote = self.rate >= promote_success and self.fall_rate <= promote_falls
-        demote = self.rate < demote_success or self.fall_rate > demote_falls
+        demote = self.fall_rate > demote_falls
         self.up = self.up + 1 if promote else 0
         self.down = self.down + 1 if demote else 0
         step = 0
         if self.up >= 2 and command.global_level < len(LEVELS) - 1:
           step = 1
-        elif self.down >= 2 and command.global_level > 0:
+        elif self.down >= demote_blocks and command.global_level > 0:
           step = -1
         if step:
           command.global_level += step
