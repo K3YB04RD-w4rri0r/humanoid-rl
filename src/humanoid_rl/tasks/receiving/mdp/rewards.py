@@ -42,7 +42,7 @@ def foot_approach(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
   return ReceiveCommand.of(env, command_name).approach / env.step_dt
 
 
-def action_rate_capped(env: ManagerBasedRlEnv, limit: float = 25.0) -> torch.Tensor:
+def action_rate_capped(env: ManagerBasedRlEnv, limit: float = 150.0) -> torch.Tensor:
   return envs_mdp.action_rate_l2(env).clamp(max=limit)
 
 

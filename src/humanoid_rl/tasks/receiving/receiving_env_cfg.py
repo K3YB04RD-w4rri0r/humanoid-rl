@@ -60,7 +60,7 @@ def _rewards() -> dict[str, RewardTermCfg]:
         "camera_cfg": SceneEntityCfg("robot", body_names=()),  # Set per-robot: the camera body.
       },
     ),
-    "action_rate": RewardTermCfg(func=mdp.action_rate_capped, weight=-0.01),
+    "action_rate": RewardTermCfg(func=mdp.action_rate_capped, weight=-0.005),
     "motion_cost": RewardTermCfg(
       func=mdp.motion_cost,
       weight=-1.0,
