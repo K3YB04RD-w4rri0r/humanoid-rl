@@ -39,18 +39,18 @@ python3 slides/scripts/extract_trackio.py slides/.cache/trackio.db slides/metric
 
 Si l’ouverture en lecture seule échoue avec une base WAL active ou sans accès aux fichiers associés, utiliser une sauvegarde cohérente fournie par le processus qui écrit. L’instantané de ce deck a été obtenu après un échec d’ouverture directe sous sandbox. La base principale a été copiée lorsque le WAL était absent et que taille, mtime et ctime restaient stables pendant la copie. Le backup SQLite et le contrôle d’intégrité ont ensuite tourné sur la copie locale.
 
-L’extraction conserve l’axe `step` d’origine. Les runs de tir couvrent 0 à 3 999 et les segments de réception restent distincts. Les deux premiers segments du run corrigé s’arrêtent respectivement aux itérations 898 et 948. La reprise change la règle de descente du curriculum et commence à 1 000 pour chaque seed. Les données manquantes ne sont pas interpolées. Les trajectoires de bruit sont échantillonnées toutes les dix itérations, extrémités de plage conservées.
+L’extraction conserve l’axe `step` d’origine. Les runs de tir couvrent 0 à 3 999. Les courbes de réception sont figées au jalon 1 500. La reprise change la règle de descente du curriculum et fournit la série à compter de 1 000 pour chaque seed. Les pas de l’ancienne branche s29 qui se superposent à la reprise de 1 000 à 1 030 sont écartés. Les valeurs manquantes ne sont pas interpolées. Les trajectoires de bruit sont échantillonnées toutes les dix itérations, extrémités conservées.
 
 ## Points de provenance
 
-- Le brief arrondissait la dérive du bruit à environ 2,1. À l’itération 1 500, Trackio donne 2,07 pour s17 et 2,24 pour s29.
+- À l’itération 1 500, Trackio donne un écart-type de 2,07 pour s17 et de 2,24 pour s29. Le premier run s29 atteint brièvement le niveau 1 entre les transitions des itérations 1 340 et 1 376. s17 reste au niveau 0.
 - La transition de réception s17 commence à 732. Le niveau agrégé est encore fractionnaire à ce pas et vaut exactement 1 à 733.
 - La fiche locale de Joga attribue les 24 pas par itération au tableau IV. Le budget d’environ 8 milliards de pas est calculé jusqu’au dernier palier de réception du tableau VII.
 - Le pipeline pitch a ensuite mesuré, à 4 000 itérations, une consigne appliquée proche de la borne la plupart du temps malgré la protection de la tête. Le coût quadratique du correctif a été testé sur CPU. Son effet après entraînement reste à mesurer.
-- Les données transmises ne ventilent pas les scores du tir long par seed et n’identifient pas le checkpoint du balayage de bruit en réception. Les notes signalent ces deux limites.
+- `sources-evaluations.md` donne les scores du tir long par seed et le balayage de bruit du premier run de réception. La comparaison au niveau 6 du tir modifie plusieurs paramètres du curriculum à la fois.
 
 ## Vérification de livraison
 
-Build réussi. Les 25 slides ont été contrôlées dans Chrome DevTools en 16:9 à 1 280 × 720, avec et sans révélations pour les schémas de l’acteur et du critique. Les courbes, les formules, la lecture des quatre vidéos et le suivi des notes en mode présentateur ont été vérifiés. Les consoles projection et présentateur étaient sans erreur ni avertissement.
+Build réussi. Les 25 slides révisées ont été contrôlées dans Chrome DevTools en 16:9 à 1 280 × 720, avec les révélations affichées. Les formules, les courbes et les numéros de slides ont été vérifiés. La lecture des quatre vidéos et le suivi des notes en mode présentateur ont été vérifiés lors de la première livraison.
 
-L’exportateur intégré a affiché son aperçu. La génération du PDF reste à vérifier. Les résultats scientifiques sont documentés à partir des sources, sans nouvelle exécution des expériences.
+L’export CLI avec Chrome a généré 25 pages au format 16:9. Le fichier d’essai `slides/.cache/revue-export.pdf` passe `qpdf --check`. Les résultats scientifiques sont documentés à partir des sources, sans nouvelle exécution des expériences.

@@ -19,6 +19,6 @@
     "@slidev/theme-default": "0.25.0"
   },
   "devDependencies": {
-    "playwright": "1.66.1"
+    "playwright-chromium": "1.66.1"
   }
 }
