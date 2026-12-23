@@ -2,14 +2,17 @@
 
   registry   PlayFootball-Flat-K1 has it off, PlayFootball-Flat-K1-PitchLimit on (0.2 rad, 2 rad/s),
              in their training and play configurations
-  default    off, the task steps exactly as with mjlab's plain JointPositionAction (same seeded
-             actions: same joint targets, joint positions and observed last action, bit for bit)
+  default    off, the task steps exactly as with mjlab's plain JointPositionAction and without the
+             head-pitch reward and metrics (same seeded actions: same joint targets, joint positions,
+             observed last action and rewards, bit for bit); the windup cost is 0
   limiter    on, random pitch actions far beyond the joint range, 1 s episodes (auto-resets, the
              robot also falls) and two hand resets of two environments (env.reset(env_ids)): at every
              step, the applied target is inside the bounds, moves at most rate * step_dt from the
              last one, restarts from the measured pitch after a reset without touching the other
              environments, matches the recurrence computed here, and is what last_action and
              action_rate see; the policy's tensor, the yaw and the other joints are left alone
+  windup     on: the cost is the squared excess of the policy's target beyond the bounds, and the
+             head-pitch metrics (Episode_Metrics/head_pitch_*) are logged at resets, in [0, 1] for shares
 
   uv run python tests/check_head_pitch_limit.py               # about 1 min
 Exits 1 if a check fails.
@@ -44,6 +47,8 @@ def make_env(n: int, head_pitch_limit: bool, plain: bool = False, episode_length
     action = cfg.actions["joint_pos"]
     fields = {f.name: getattr(action, f.name) for f in dataclasses.fields(JointPositionActionCfg) if f.init}
     cfg.actions["joint_pos"] = JointPositionActionCfg(**fields)
+    del cfg.rewards["head_pitch_windup"]
+    cfg.metrics = {}
   return ManagerBasedRlEnv(cfg=cfg, device="cpu")
 
 
@@ -72,16 +77,72 @@ def check_default() -> None:
     gen = torch.Generator().manual_seed(1)
     robot = env.scene["robot"]
     trace = []
+    windup_zero = True
     for _ in range(60):
       action = 3.0 * torch.randn(4, env.action_manager.total_action_dim, generator=gen)
-      env.step(action)
+      _, reward, *_ = env.step(action)
       trace.append(
-        (robot.data.joint_pos_target.clone(), robot.data.joint_pos.clone(), env.action_manager.action.clone())
+        (
+          robot.data.joint_pos_target.clone(),
+          robot.data.joint_pos.clone(),
+          env.action_manager.action.clone(),
+          reward.clone(),
+        )
       )
+      if not plain:
+        windup_zero &= bool((env.reward_manager._step_reward[:, windup_index(env)] == 0).all())  # noqa: SLF001
     runs.append(trace)
     env.close()
   same = all(all(torch.equal(x, y) for x, y in zip(a, b, strict=True)) for a, b in zip(*runs, strict=True))
-  check("bit-identical targets, joint positions and last action", same)
+  check("bit-identical targets, joint positions, last action and rewards", same)
+  check("windup cost is 0 with the limiter off", windup_zero)
+
+
+def windup_index(env) -> int:
+  return env.reward_manager.active_terms.index("head_pitch_windup")
+
+
+def check_windup() -> None:
+  n, steps = 6, 120
+  print(f"windup and metrics, limiter on: {n} environments, 1 s episodes, {steps} steps")
+  from humanoid_rl.tasks.play_football import mdp
+
+  torch.manual_seed(0)
+  env = make_env(n, head_pitch_limit=True, episode_length_s=1.0)
+  env.reset()
+  robot = env.scene["robot"]
+  term = env.action_manager.get_term("joint_pos")
+  pi = list(term.target_names).index("aahead_pitch_joint")  # type: ignore[attr-defined]
+  jid = robot.joint_names.index("aahead_pitch_joint")
+  scale = float(term._scale[0, pi])  # type: ignore[attr-defined]  # noqa: SLF001
+  default = robot.data.default_joint_pos[:, jid]
+  joint_lo, joint_hi = (float(v) for v in robot.data.joint_pos_limits[0, jid])
+  lo, hi = joint_lo + 0.2, joint_hi - 0.2
+  weight = env.reward_manager.get_term_cfg("head_pitch_windup").weight
+  gen = torch.Generator().manual_seed(3)
+  cost_ok, some_excess, keys, shares_ok = True, 0, set(), True
+  for _ in range(steps):
+    action = torch.zeros(n, env.action_manager.total_action_dim)
+    action[:, pi] = 6.0 * torch.randn(n, generator=gen)
+    wish = default + scale * action[:, pi]
+    excess = wish - wish.clamp(lo, hi)
+    _, _, _, _, extras = env.step(action)
+    live = env.episode_length_buf > 0
+    cost = env.reward_manager._step_reward[:, windup_index(env)]  # noqa: SLF001  (weight * value, per second)
+    cost_ok &= bool(torch.allclose(cost[live], weight * excess[live] ** 2, atol=1e-5))
+    cost_ok &= bool(torch.allclose(mdp.head_pitch_excess_abs(env)[live], excess.abs()[live], atol=1e-5))
+    some_excess += int((excess[live] != 0).sum())
+    for k, v in extras["log"].items():
+      if k.startswith("Episode_Metrics/head_pitch_"):
+        keys.add(k)
+        if not k.endswith("excess_abs"):
+          shares_ok &= 0.0 <= float(v) <= 1.0
+  check("windup cost = weight * excess^2", cost_ok, f"weight {weight}, {some_excess} steps with an excess")
+  expected = {f"Episode_Metrics/head_pitch_{m}" for m in ("at_stop", "target_clamped", "excess_abs")}
+  check(
+    "head-pitch metrics logged at resets, shares in [0, 1]", keys == expected and shares_ok, ", ".join(sorted(keys))
+  )
+  env.close()
 
 
 def check_limiter() -> None:
@@ -183,6 +244,7 @@ def main() -> None:
   check_registry()
   check_default()
   check_limiter()
+  check_windup()
   if FAILURES:
     print(f"FAILED: {', '.join(FAILURES)}")
     sys.exit(1)

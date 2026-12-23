@@ -16,6 +16,7 @@ from mjlab.envs.mdp import dr
 from mjlab.managers.action_manager import ActionTermCfg
 from mjlab.managers.curriculum_manager import CurriculumTermCfg
 from mjlab.managers.event_manager import EventTermCfg
+from mjlab.managers.metrics_manager import MetricsTermCfg
 from mjlab.managers.observation_manager import ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.reward_manager import RewardTermCfg
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -205,6 +206,9 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
       params={"sensor_name": "feet_ground_contact", "asset_cfg": SceneEntityCfg("robot", body_names=())},
     ),
     "action_rate": RewardTermCfg(func=mdp.action_rate_l2, weight=-0.1),
+    # Head-pitch limiter only (0 when off): a pitch target pushed beyond its bounds costs its squared excess,
+    # else its mean and spread drift (no gradient there). 1 rad beyond costs about action_rate's total.
+    "head_pitch_windup": RewardTermCfg(func=mdp.head_pitch_windup, weight=-1.0),
     "torso_ang_vel": RewardTermCfg(
       func=mdp.body_angular_velocity_penalty,
       weight=-0.05,
@@ -285,6 +289,18 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
   }
 
   ##
+  # Metrics (per-step means over an episode, logged as Episode_Metrics/*)
+  ##
+
+  # The head pitch, with or without the limiter: joint at a stop (as measured in the replays), and the
+  # policy's target beyond the limiter's bounds (share of steps, and by how much).
+  metrics = {
+    "head_pitch_at_stop": MetricsTermCfg(func=mdp.head_pitch_at_stop),
+    "head_pitch_target_clamped": MetricsTermCfg(func=mdp.head_pitch_target_clamped),
+    "head_pitch_excess_abs": MetricsTermCfg(func=mdp.head_pitch_excess_abs),
+  }
+
+  ##
   # Terminations
   ##
 
@@ -311,6 +327,7 @@ def make_play_football_env_cfg() -> ManagerBasedRlEnvCfg:
     rewards=rewards,
     terminations=terminations,
     curriculum=curriculum,
+    metrics=metrics,
     viewer=ViewerConfig(
       origin_type=ViewerConfig.OriginType.ASSET_BODY,
       entity_name="robot",
