@@ -28,7 +28,7 @@ PHASES = {"smoke": (151, 1500), "pilot": (1200, 4200), "full": (6000, 18000)}
 ATTEMPTS = 2
 FULL_ATTEMPTS = 25
 STARTUP_CLEANUP = 125
-LEASE = 120
+LEASE = 240
 # At most two physical cores and 8 GiB per function, including subprocesses.
 HOST_RATE = 2 * 0.0000131 + 8 * 0.00000222
 
@@ -217,7 +217,7 @@ class SeedBudget:
 
   def renew(self):
     now = time.monotonic()
-    if self.deadline - now > 20:
+    if self.deadline - now > LEASE - 40:  # headroom for a slow snapshot or cache archive
       return
     if self.deadline != self.started and now >= self.deadline:
       raise TimeoutError("Seed time lease expired.")
