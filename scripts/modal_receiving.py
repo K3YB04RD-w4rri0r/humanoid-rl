@@ -371,7 +371,13 @@ def cpu_probe(volume_name, index):
 
   volume = modal.Volume.from_name(volume_name)
   # GPU is omitted even on the locked CUDA image.
-  subprocess.run(["uv", "run", "--no-sync", "list-envs"], cwd=REPO, check=True, timeout=90)
+  listed = subprocess.run(
+    ["uv", "run", "--no-sync", "list-envs"], cwd=REPO, text=True, stdout=subprocess.PIPE, timeout=90
+  )
+  print(listed.stdout, flush=True)
+  # This mjlab CLI returns the number of listed tasks as its process exit code.
+  if TASK not in listed.stdout:
+    raise RuntimeError(f"list-envs did not register {TASK} (status {listed.returncode})")
   (MOUNT / f"writer-{index}").write_text(str(index))
   volume.commit()
   for _ in range(10):
