@@ -3,7 +3,7 @@
 from mjlab.rl import RslRlOnPolicyRunnerCfg
 
 from humanoid_rl.tasks.play_football.config.k1.rl_cfg import booster_k1_play_football_ppo_runner_cfg
-from humanoid_rl.tasks.receiving.mdp.receiving import GAMMA
+from humanoid_rl.tasks.receiving.mdp.commands import GAMMA
 
 
 def booster_k1_receive_football_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
