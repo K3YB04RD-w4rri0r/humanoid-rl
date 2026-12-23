@@ -21,7 +21,7 @@ MOUNT = Path("/receiving")
 TASK = "ReceiveFootball-Flat-K1"
 VOLUME = "humanoid-receiving"
 RATES = {"T4": 0.000150, "L4": 0.000206, "A10": 0.000275, "L40S": 0.000553, "A100": 0.000608}
-PHASES = {"smoke": (151, 900), "pilot": (1200, 4200), "full": (6000, 18000)}
+PHASES = {"smoke": (151, 1500), "pilot": (1200, 4200), "full": (6000, 18000)}
 ATTEMPTS = 2
 # At most two physical cores and 8 GiB per function, including subprocesses.
 HOST_RATE = 2 * 0.0000131 + 8 * 0.00000222
