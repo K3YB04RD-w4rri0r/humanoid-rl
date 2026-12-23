@@ -13,6 +13,8 @@ def booster_k1_receive_football_ppo_runner_cfg() -> RslRlOnPolicyRunnerCfg:
   """In its own experiment; it starts from scratch, without any shooting checkpoint."""
   cfg = booster_k1_play_football_ppo_runner_cfg()
   assert cfg.algorithm.gamma == GAMMA, "The approach potential assumes PPO's discount."
+  # Less than shooting (0.01): the reception noise drifted up under the capped action rate penalty.
+  cfg.algorithm.entropy_coef = 0.002
   cfg.experiment_name = "k1_receive_football"
   cfg.max_iterations = 6_000
   return cfg
