@@ -50,7 +50,11 @@ a_t=\mu_\theta(o_t^\pi)+\sigma_\theta\odot\xi_t,\qquad
 \xi_t\sim\mathcal N(0,I).
 $$
 
-<p>La moyenne dépend de l’observation. L’écart-type appris règle l’exploration par articulation.</p>
+$$
+q_t^{\mathrm{cible}}=q^{\mathrm{défaut}}+s\odot a_t
+$$
+
+<p>Entrée acteur <b>o<sup>π</sup></b> · proprioception, consigne, ballon estimé. Cibles pour 22 articulations à 50 Hz, avant un éventuel limiteur de pitch.</p>
 </div>
 
 <p class="takeaway" v-click="3">L’acteur fait tourner la boucle perception–action.</p>
@@ -87,7 +91,7 @@ V_\phi(o^V_t)\;\approx\;
 \mathbb E_\pi\!\left[\sum_{k\geq0}\gamma^k r_{t+k}\,\middle|\,o^V_t\right]
 $$
 
-<p>Le critique prédit un retour actualisé avec son observation enrichie.</p>
+<p>Entrée critique <b>o<sup>V</sup></b> · observations sans bruit, état simulé privilégié et indicateurs de visibilité de l’acteur.</p>
 </div>
 
 <p class="takeaway" v-click="3">L’information privilégiée reste du côté entraînement.</p>
@@ -133,7 +137,7 @@ $$
 Clic 1. L’exploration vient de la distribution des actions. Le bruit dont on parlera en réception est l’écart-type de cette distribution.
 Clic 2. Expliquer l’avantage intuitivement, comme un écart entre le résultat estimé localement à partir des trajectoires et le point de comparaison donné par le critique. Techniquement PPO utilise une estimation multi-pas de l’avantage. Le critique est lui aussi ajusté sur les trajectoires.
 Clic 3. PPO ajuste la probabilité des actions échantillonnées et borne la contribution quand le ratio de probabilités s'écarte suffisamment. Une évaluation sans bruit d’action applique la moyenne et ne mesure pas directement le comportement exploratoire pendant l’entraînement.
-Dans l’écriture GAE, d désigne ici une terminaison sans bootstrap. Les troncatures de temps ont un traitement distinct dans le runner. C’est la formule récursive de l’avantage avant sa normalisation pour l’optimisation.
+Dans l’écriture GAE, d vaut 1 à toute fin d’épisode. Pour une fin de temps, RSL-RL ajoute d’abord γV(oᵛₜ) à la récompense avant de couper la récurrence. En réception, receive_trial_end est déclaré avec time_out=False. C’est l’avantage avant normalisation pour l’optimisation.
 
 Sources · src/humanoid_rl/tasks/play_football/config/k1/rl_cfg.py ; tests/check_receiving.py, mode d’évaluation ; Schulman et al., PPO (arXiv:1707.06347).
 -->
@@ -142,34 +146,37 @@ Sources · src/humanoid_rl/tasks/play_football/config/k1/rl_cfg.py ; tests/check
 
 <p class="eyebrow">Apprendre à agir · mise à jour</p>
 
-# PPO borne le gain d’une mise à jour
+# PPO arbitre entre valeur et exploration
 
 <div class="formula">
 
 $$
-\rho_t(\theta)=\frac{\pi_\theta(a_t\mid o_t^\pi)}
- {\pi_{\theta_{\mathrm{old}}}(a_t\mid o_t^\pi)}
-$$
-
-$$
-L^{\mathrm{clip}}(\theta)=\mathbb E_t
-\!\left[\min\!\left(
+\rho_t=\frac{\pi_\theta(a_t\mid o_t^\pi)}{\pi_{\mathrm{old}}(a_t\mid o_t^\pi)},\qquad
+L^{\mathrm{clip}}=\mathbb E_t\!\left[\min\!\left(
 \rho_t\widehat A_t,\,
 \operatorname{clip}(\rho_t,1-\epsilon,1+\epsilon)\widehat A_t
-\right)\right].
+\right)\right]
 $$
 
+$$
+\mathcal L=-L^{\mathrm{clip}}+c_v L^V-c_e\,\mathcal H(\pi_\theta),\qquad
+\mathcal H(\pi_\theta)=\sum_i\ln\sigma_i+\mathrm{const.}
+$$
+
+$$
+L^V=\mathbb E_t\!\left[\max\!\left((V_t-R_t)^2,\ (V_t^{\mathrm{clip}}-R_t)^2\right)\right]
+$$
+
+<p>Critique · <b>R</b> est le retour cible, <b>V</b><sup>clip</sup> est la nouvelle valeur bornée autour de l’ancienne. Ici ε = 0,2, c<sub>v</sub> = 1 et la cible KL vaut 0,01.</p>
 </div>
 <div class="sketch" style="margin-top: 17px" v-click>
-  <p class="sketch-note" style="margin-top: 0 !important">Avantage positif ? Au-delà d’un ratio de 1,2, le terme ne paie plus d’augmentation.</p>
+  <p class="sketch-note" style="margin-top: 0 !important">Le bonus d’entropie favorise un σ plus grand. En réception, c<sub>e</sub> passe de 0,01 à 0,002.</p>
 </div>
 
-<p class="takeaway">Le clip porte sur l’objectif PPO. Les consignes moteur suivent un autre mécanisme.</p>
-
 <!--
-Le ratio compare la vraisemblance d’une action de la trajectoire sous la politique candidate à celle sous la politique de collecte. Pour un avantage positif, augmenter le ratio améliore le terme jusqu’à 1 + epsilon = 1,2. Pour un avantage négatif, diminuer le ratio améliore le terme jusqu’à 1 − epsilon. L’objectif complet ajoute un terme de perte du critique et un bonus d’entropie. Le clip est une modification de l’objectif, pas une contrainte stricte sur chaque ratio ni sur l’action.
+Le ratio compare la vraisemblance de l’action sous la politique candidate à celle sous la politique de collecte. Pour un avantage positif, le terme ne récompense plus une hausse du ratio au-delà de 1 + ε. Pour le critique, le code borne le déplacement de la valeur par rapport à l’ancienne à ±ε et retient la plus grande des deux erreurs quadratiques. Le pas d’optimisation est adapté selon la KL mesurée et sa cible. Pour une gaussienne diagonale, la dérivée de l’entropie selon chaque log σ vaut 1, hors bornes de la distribution. Minimiser −cₑ H encourage donc des écarts-types plus grands.
 
-Sources · Schulman et al., PPO (arXiv:1707.06347), équation 7 ; src/humanoid_rl/tasks/play_football/config/k1/rl_cfg.py, clip_param=0.2.
+Sources · Schulman et al., PPO (arXiv:1707.06347), équation 7 ; rsl_rl/algorithms/ppo.py, perte dans PPO.update ; modules/distribution.py ; config/k1/rl_cfg.py des deux tâches ; commit 8eb1215.
 -->
 
 ---
@@ -180,7 +187,7 @@ Sources · Schulman et al., PPO (arXiv:1707.06347), équation 7 ; src/humanoid_r
 
 <div class="sketch">
   <div class="sketch-row">
-    <div class="sketch-box"><strong>Caméra de tête</strong><span>Boîte détectée simulée</span></div>
+    <div class="sketch-box"><strong>Caméra de tête</strong><span>25 Hz · retard 20 ms<br>5 % de pertes simulées</span></div>
     <SketchArrow/>
     <div class="sketch-box yellow"><strong>Projection au sol</strong><span>Une mesure de position</span></div>
     <SketchArrow/>
@@ -199,7 +206,7 @@ $$
 +K_t\bigl(z_t-H\widehat x_{t\mid t-1}\bigr).
 $$
 
-<p>Par axe, l’état contient position et vitesse. La mesure projetée observe la position.</p>
+<p>Par axe, <b>z</b> est la position mesurée, <b>H</b> extrait la position et <b>K</b> pondère la correction.</p>
 </div>
 
 <p class="takeaway">L’acteur reçoit aussi l’âge de la dernière détection.</p>
@@ -257,10 +264,10 @@ Sources · commit f8528db ; src/humanoid_rl/tasks/play_football/mdp/occlusion.py
   </div>
 </div>
 
-<p class="takeaway" v-click="1">Auditer aussi les variables dérivées que reçoit l’acteur.</p>
+<p class="takeaway" v-click="1">Fuite confirmée par audit lorsque le ballon bouge · effet sur les scores inconnu.</p>
 
 <!--
-Cas concret. Si le ballon invisible se déplace latéralement, la consigne calculée entre sa position vraie et le but pivote. Même sans mesure caméra, ce pivot apporte un indice. Le correctif part d’une direction fixée pour l’épisode, puis oriente la consigne depuis l’estimation. La consigne vraie reste disponible pour juger la frappe et calculer la récompense.
+Lorsque le ballon invisible se déplace latéralement, la consigne calculée entre sa vraie position et le but pivote. Le but étant aligné sur la direction initiale du tir, la fuite ne transmet pas cette information tant que le ballon reste à son point de placement. Elle peut jouer lorsque le ballon roule ou a été déplacé par un contact. Le correctif conserve la direction initiale avant la première observation, puis utilise l’estimation. Aucun effet sur les scores n’a été isolé.
 
 Sources · commits 768ca37 et f8528db ; src/humanoid_rl/tasks/play_football/mdp/commands.py ; test CPU de commande avec ballon déplacé hors vue.
 -->
@@ -278,18 +285,19 @@ Sources · commits 768ca37 et f8528db ; src/humanoid_rl/tasks/play_football/mdp/
 <div class="formula">
 
 $$
-\widehat p=\frac{\#\,\text{épisodes réussis}}{\#\,\text{épisodes évalués}}
+\text{Niveau 3 :}\quad 139/256=54{,}3\,\%,\qquad
+\mathrm{IC}_{95\,\%}^{\mathrm{Wilson}}\approx[48{,}2\,\%;\ 60{,}3\,\%].
 $$
 
-<p>Le nombre de seeds renseigne la variabilité de l’entraînement. Le nombre d’épisodes renseigne la mesure d’un checkpoint.</p>
+<p>Illustration binomiale sur les épisodes des deux checkpoints fixes. Deux seeds ne quantifient pas la variabilité d’un nouvel entraînement.</p>
 </div>
 
 <p class="takeaway">Comparer les conditions par seed, avec le niveau et le protocole à l’écran.</p>
 
 <!--
-Le taux d’évaluation estime une probabilité conditionnelle au checkpoint, au niveau forcé et aux départs choisis. Deux seeds fournissent deux réplications descriptives. Augmenter le nombre d’épisodes d’un checkpoint ne remplace pas d’autres entraînements. Dans la comparaison appariée du pitch, les buts sont une moyenne des taux par itération et les fins sont normalisées par la somme des terminaisons. Les échantillons sans bruit d’action ne sont pas directement comparables aux taux pendant le curriculum.
+L’intervalle de Wilson utilise les 139 buts sur 256 et l’hypothèse illustrative d’essais binomiaux indépendants. Les départs d’évaluation peuvent être communs aux deux checkpoints ; cet intervalle décrit l’ordre de grandeur de l’incertitude d’échantillonnage sous ce modèle. Il n’est ni un test apparié ni un intervalle sur l’effet d’un changement entre entraînements. Dans la comparaison appariée du pitch, les buts sont une moyenne des taux par itération et les fins sont normalisées par la somme des terminaisons.
 
-Sources · run-wandb-kaggle/logs/perception/lot5_pitch_limit/comparaison.md et compare_runs.py ; tests/check_receiving.py, évaluation sur départs fixes.
+Sources · sources-evaluations.md, tir niveau 3 sans bruit ; lot5_pitch_limit/comparaison.md et compare_runs.py ; tests/check_receiving.py.
 -->
 
 ---
@@ -308,10 +316,20 @@ Sources · run-wandb-kaggle/logs/perception/lot5_pitch_limit/comparaison.md et c
   </div>
 </div>
 
-<p class="takeaway" v-click="1">Le curriculum de difficulté peut avancer quand les buts arrivent.</p>
+<div class="formula" v-click="1">
+
+$$
+r_{\mathrm{zone}}=w(k)\,\mathbb 1_{\mathrm{pré}}\,e^{-6\lVert p-p^\star\rVert^2},
+\qquad w(k):\ 1{,}5\xrightarrow{k=400}1{,}0\xrightarrow{k=1\,200}0{,}5
+$$
+
+<p>Distance entre ballon et zone de frappe dans le repère du robot. k compte les itérations.</p>
+</div>
+
+<p class="takeaway" v-click="1">Avant correction, les frappes sont passées de 5 % à 0,3 % en 5 000 itérations.</p>
 
 <!--
-Le curriculum augmente notamment la distance du ballon et la vitesse demandée. Au départ, l’aide d’approche ne diminuait que si le robot montait de niveau. Or la politique pouvait gagner en stationnant près du ballon. Le niveau ne montait jamais et le bonus ne baissait jamais. On a découplé le calendrier d’atténuation de cette aide du franchissement des niveaux.
+Au départ, l’aide d’approche ne diminuait que si le robot montait de niveau. La politique y gagnait à stationner : zone + orientation − temps de frappe valaient jusqu’à 2,25 contre 2,0 pour le terme d’immobilité après frappe. Ce sont les contributions pondérées avant facteur temporel, pas les récompenses totales comparées. Le calendrier fixe dissocie la baisse du bonus des promotions.
 
 Sources · commits 29bb962 et 5458b69 ; src/humanoid_rl/tasks/play_football/mdp/curriculums.py ; docs/playfootball-recompenses-cfd7c3d.excalidraw.
 -->
@@ -332,10 +350,21 @@ Sources · commits 29bb962 et 5458b69 ; src/humanoid_rl/tasks/play_football/mdp/
   </div>
 </div>
 
-<p class="takeaway" v-click="1">De près, le ballon peut sortir du cadre pendant l’approche.</p>
+<div class="formula" v-click="1">
+
+$$
+r_{\mathrm{vue}}=-0{,}5\,\mathbb 1_{\mathrm{pré}}\,
+\mathbb 1_{\neg\mathrm{vu}\,\lor\,d>1\,\mathrm m}\,(1-v_{\mathrm{centré}}),
+\qquad v_{\mathrm{centré}}=v\left[0{,}5+0{,}5e^{-(c/0{,}5)^2}\right].
+$$
+
+<p>Le score combine visibilité géométrique v et distance c au centre de l’image.</p>
+</div>
+
+<p class="takeaway" v-click="1">Une fois le ballon trouvé, le coût disparaît à moins d’un mètre.</p>
 
 <!--
-L’image centrale valait un bonus à chaque pas avant frappe. La posture de frappe peut placer le ballon sous le champ de la caméra. Le robot gagne alors à regarder la balle de loin. La correction introduit un coût quand la balle n’est pas encore trouvée ou quand elle est loin et hors champ. On distingue aussi une perte après plusieurs images manquées d’une détection manquée isolée.
+L’image centrale valait un bonus à chaque pas avant frappe. La posture de frappe peut placer le ballon sous le champ de la caméra. Le coût corrigé se déclenche avant frappe jusqu’à la première observation et quand la balle est loin, en conservant une pondération du centrage lorsqu’elle est visible. Le score de visibilité de la récompense utilise la géométrie privilégiée du simulateur, avec occultation. Le signal « déjà vu » suit le détecteur simulé de l’acteur.
 
 Sources · commits 3aa054b et 0f1da67 ; src/humanoid_rl/tasks/play_football/mdp/rewards.py, ball_out_of_view.
 -->
@@ -346,21 +375,27 @@ Sources · commits 3aa054b et 0f1da67 ; src/humanoid_rl/tasks/play_football/mdp/
 
 # Une frappe devait devenir rentable
 
-<div class="grid-three">
-  <div class="paper-card"><strong>Se placer</strong><p>Face au ballon, à distance de frappe.</p></div>
-  <div class="paper-card" v-click="1"><strong>Frapper franchement</strong><p>Contact du pied et variation nette de vitesse du ballon.</p></div>
-  <div class="paper-card" v-click="2"><strong>Finir stable</strong><p>Garder l’incitation à rester debout après la frappe.</p></div>
-</div>
-<div class="sketch" style="margin-top: 21px" v-click="3">
-  <p class="sketch-note" style="margin-top: 0 !important">Le bonus d’orientation reste acquis après une frappe franche.</p>
-</div>
+<div class="formula">
 
-<p class="takeaway" v-click="3">La direction du tir et le but récompensent toujours la précision.</p>
+$$
+\mathrm{frappe}=\mathbf 1\!\left[F_{\mathrm{pied}}>10\,\mathrm N\ \land\
+\lVert\Delta v_{\mathrm{ballon},xy}\rVert_2>1\,\mathrm{m\,s^{-1}}\right].
+$$
+
+</div>
+<table class="data-table reward-history">
+  <thead><tr><th>Commit</th><th>Problème</th><th>Terme ajouté ou modifié</th><th>Effet observé</th></tr></thead>
+  <tbody>
+    <tr v-click="1"><td><code>5458b69</code></td><td>Attente en zone</td><td>Poids de la zone décroissant</td><td>Avant · 5 % → 0,3 % de frappes</td></tr>
+    <tr v-click="1"><td><code>0f1da67</code></td><td>Observation à distance</td><td>Coût de recherche</td><td>Avant · les deux runs regardent sans frapper</td></tr>
+    <tr v-click="2"><td><code>b3f8084</code></td><td>Touches légères comptées</td><td>Contact franc et stabilité sans facteur qualité</td><td>Avant · frapper coûte 3 à 8 points de retour</td></tr>
+    <tr v-click="3"><td><code>cfd7c3d</code></td><td>Perte du bonus d’orientation</td><td>Orientation payée après la frappe</td><td>Avant · perte de 1,5 à 3,8 points par épisode</td></tr>
+  </tbody>
+</table>
+<p class="caption" v-click="3">Diagnostics des versions précédentes. Effets individuels des correctifs sans ablation.</p>
 
 <!--
-Clic 1. Au début, un contact léger comptait comme frappe et coupait les récompenses d’approche. Une frappe claire exige aussi un changement de vitesse du ballon. L’étape est importante pour empêcher la politique de toucher doucement et de se figer.
-Clic 2. L’incitation à rester immobile debout avait été pondérée par la qualité du tir pour bloquer un premier raccourci. Avec la règle du contact franc, on peut rétablir le bonus de stabilité sans ce facteur. Les relectures CPU montrent que la stabilité après frappe reste un apprentissage.
-Clic 3. Même après cette correction, le terme face_ball disparaissait lors de la frappe. Garder sa valeur après un contact franc évite de payer moins pour avoir frappé. La vitesse de sortie et le but gardent la charge de l’orientation du tir.
+Dans la formule, la force est testée sur l’un des contacts pied–ballon du dernier pas de politique. Le changement de vitesse horizontale est testé sur ce même pas. Revenir aux deux premiers diagnostics au clic 1. Clic 2 : la pondération par la qualité du tir avait évité le raccourci toucher puis se figer, mais rendait coûteux un vrai tir imparfait. La combinaison contact franc et bonus de stabilité non pondéré change cette incitation. Clic 3 : le bonus d’orientation vaut exp[−2(1−x)] avant frappe et 1 après, où x est le cosinus entre l’avant du robot et la direction du ballon. La vitesse de sortie et le but récompensent la précision. Les chiffres « avant » viennent des expériences qui ont motivé chaque changement.
 
 Sources · commits 6c4f062, 41c215a, b3f8084 et cfd7c3d ; docs/playfootball-recompenses-cfd7c3d.excalidraw.
 -->
@@ -381,30 +416,34 @@ Sources · commits 6c4f062, 41c215a, b3f8084 et cfd7c3d ; docs/playfootball-reco
   </div>
 </div>
 
-<p class="takeaway">Balle aux pieds, la politique doit s’adapter au limiteur.</p>
+<div class="split replay-summary">
+  <div><strong>Temps en butée · sans → avec</strong><br>s42 · 72 → 1 %<br>s43 · 6 → 0 %</div>
+  <div><strong>Fins anticipées · balle aux pieds</strong><br>s42 · 35/128 posé après coup → 3/64 entraîné<br>s43 · 0/64 après entraînement</div>
+</div>
+<p class="caption">Rejeux sans bruit · temps en butée moyenné sur 3 scénarios de 64 épisodes</p>
 
 <!--
 Comparer des paires par seed, au niveau 2 et sur les mêmes 100 dernières itérations d’entraînement. Buts = moyenne des lots d’épisodes terminés ; chutes = (fell_over + base_too_low) / terminaisons totales. Aucun effet net commun sur le jeu dans ces deux paires.
-Dans le rejeu sans bruit, balle aux pieds, ajouter le limiteur à une ancienne politique donne 27 % de fins anticipées dans le cas signalé par le coordinateur. Après entraînement avec le limiteur, 5 % et 0 % pour les seeds 42 et 43. La synthèse ne documente pas la taille du lot de ce rejeu ciblé. La vidéo compare des politiques entraînées et montre un exemple par scénario.
+Les 35/128 fins anticipées concernent le checkpoint s42 sans limiteur auquel le limiteur est ajouté pour le rejeu. Les 3/64 et 0/64 concernent les politiques entraînées avec le limiteur. Ces deux campagnes ne constituent pas une comparaison appariée de trajectoires. Le temps en butée mesure des pas vivants à moins de 0,03 rad d’une butée, puis moyenne les trois scénarios. s43 butait peu au départ. Le carton vidéo rapporte aussi des buts en rejeu sans bruit, sur ces scénarios fixes, distincts des taux d’entraînement du tableau.
 
-Sources · run-wandb-kaggle/logs/perception/lot5_pitch_limit/comparaison.md ; extraction Trackio ; video/render_video.py et replay_stats.json ; brief du coordinateur pour le rejeu avec limiteur ajouté après coup.
+Sources · lot5_pitch_limit/comparaison.md, Trackio, video/render_video.py et replay_stats.json ; architecte_archive/logs/pitch_replay/smooth_table_c02.txt, near c0.2r2, checkpoint 0fb07a82.
 -->
 
 ---
 
 <p class="eyebrow">Tir · rejeu après 4 000 itérations</p>
 
-# La tête est protégée, la demande dérive
+# La demande de pitch dérive
 
 <table class="data-table">
   <thead><tr><th>Rejeu sans bruit</th><th>Seed 42</th><th>Seed 43</th></tr></thead>
   <tbody>
     <tr><td>Pitch demandé, médiane</td><td>3,16 rad</td><td>3,23 rad</td></tr>
     <tr><td>Temps à la borne appliquée (0,594 rad)</td><td>84 %</td><td>91 %</td></tr>
-    <tr><td>Écart-type appris du canal pitch</td><td>10,2</td><td>9,7</td></tr>
   </tbody>
 </table>
 <p class="caption">32 environnements × 350 pas · butée mécanique à 0,794 rad</p>
+<p class="caption">Paramètre appris · écart-type du canal pitch de 10,2 (s42) et 9,7 (s43)</p>
 
 <div class="formula" v-click="1">
 
@@ -421,9 +460,9 @@ $$
 
 <!--
 Pour deux demandes au-delà de la même borne, le moteur reçoit la même consigne. La tâche perd le moyen de distinguer ces demandes par leurs conséquences. La tête évite la butée mécanique, mais la politique continue de demander beaucoup trop.
-L’écart-type de la seule action de pitch explique la hausse de la moyenne des canaux de 0,65 à 0,93. Pour s42, la moyenne des autres articulations baisse de 0,58 à 0,50. Ces écarts-types sont des paramètres appris, pas du bruit injecté pendant le rejeu. Le coût quadratique rend à nouveau l’excès mesurable. Correctif vérifié sur CPU, entraînement avec la correction encore à faire. Il n’existe pas de comparaison à 4 000 itérations sans limiteur.
+L’écart-type de la seule action de pitch explique la hausse de la moyenne des canaux de 0,65 à 0,93. Pour s42, la moyenne des autres articulations baisse de 0,58 à 0,50. Ces écarts-types sont des paramètres appris, hors bruit injecté pendant le rejeu. Le coût quadratique rend l’excès mesurable. Correctif vérifié sur CPU et run préparé sur Kaggle, sans résultat disponible dans cet instantané. Aucune comparaison à 4 000 itérations sans limiteur n’est disponible ici.
 
-Sources · pipeline-pitch, commit 55aef7e et son diff ; mesures de rejeu transmises par le coordinateur.
+Sources · pipeline-pitch, commit 55aef7e et son diff ; mesures de rejeu effectuées par le pipeline, dont la sortie brute n’a pas été conservée ; lot5_pitch_limit/REPORT.md, session Kaggle.
 -->
 
 ---
@@ -434,12 +473,13 @@ Sources · pipeline-pitch, commit 55aef7e et son diff ; mesures de rejeu transmi
 
 <RunChart kind="tir"/>
 
-<p class="takeaway">Au niveau 3, le ballon est encore arrêté, jusqu’à 1,8 m du robot.</p>
+<p class="caption">Niveau 3 · ballon arrêté jusqu’à 1,8 m · buts en fin de run : 52 % (s42) et 51 % (s43)</p>
+<p class="takeaway">Le curriculum exige plus de 60 % de buts pour monter.</p>
 
 <!--
-Courbes du curriculum pendant l’entraînement avec bruit, séries vérifiées de l’itération 0 à 3999. Seeds 42 et 43. Premier niveau entier 1 aux itérations 904 / 971, 2 aux itérations 1376 / 1392 et 3 aux itérations 2606 / 2961. Les valeurs fractionnaires sont les moyennes Trackio lors d'une transition. Ici les niveaux 0 à 5 ont une balle arrêtée. À partir du niveau 6, elle roule.
+Courbes du curriculum pendant l’entraînement avec bruit, séries vérifiées de l’itération 0 à 3999. Seeds 42 et 43. Premier niveau entier 1 aux itérations 904 / 971, 2 aux itérations 1376 / 1392 et 3 aux itérations 2606 / 2961. Les valeurs fractionnaires sont les moyennes Trackio lors d’une transition. Les scores de fin sont les moyennes de Metrics/kick/goal_scored aux itérations 3900–3999. La promotion utilise son propre bloc d’épisodes et son seuil goal_rate > 0,60. Les niveaux 0 à 5 ont une balle arrêtée. Le niveau 6 introduit un ballon roulant.
 
-Sources · trackio/humanoid-rl.db, runs playfootball_pitchlimit_c02r2_4000it_seed42 et seed43, Curriculum/kick_levels/level ; src/humanoid_rl/tasks/play_football/mdp/curriculums.py ; synthèse chiffrée du coordinateur.
+Sources · Trackio, playfootball_pitchlimit_c02r2_4000it_seed42 et seed43 ; src/humanoid_rl/tasks/play_football/mdp/curriculums.py et play_football_env_cfg.py.
 -->
 
 ---
@@ -455,19 +495,19 @@ Sources · trackio/humanoid-rl.db, runs playfootball_pitchlimit_c02r2_4000it_see
   </div>
   <div>
     <table class="data-table">
-      <thead><tr><th>Niveau</th><th>Frappes</th><th>Buts</th></tr></thead>
-      <tbody><tr><td>2</td><td>96 %</td><td>58 %</td></tr><tr><td>3</td><td>93 %</td><td>54 %</td></tr><tr><td>6 · roulant</td><td>47 %</td><td>8 %</td></tr></tbody>
+      <thead><tr><th>Niveau</th><th>s42 · frappes / buts</th><th>s43 · frappes / buts</th></tr></thead>
+      <tbody><tr><td>2</td><td>123 / 76</td><td>123 / 72</td></tr><tr><td>3</td><td>119 / 70</td><td>119 / 69</td></tr><tr><td>6</td><td>51 / 7</td><td>69 / 13</td></tr></tbody>
     </table>
-    <p class="caption">256 épisodes par niveau · niveau 6 jamais entraîné</p>
+    <p class="caption">128 épisodes par niveau et par seed</p>
   </div>
 </div>
 
-<p class="takeaway">Balle roulante, la qualité du geste se dégrade aussi.</p>
+<p class="takeaway">Au niveau 6, hors entraînement, les deux seeds marquent moins.</p>
 
 <!--
-Montrer une frappe ou un raté. Les scores fournis pour l’évaluation sont des taux sur 256 épisodes par niveau sans bruit d’action. Le niveau 3 donne une chute sur 256. Au niveau 6, 28 % de chutes. Les seeds d’entraînement sont 42 et 43 ; la synthèse d’évaluation fournie n’identifie pas la seed du checkpoint ni ne ventile les scores par seed. Éviter d’interpréter ces chiffres comme une moyenne des deux.
+Tests CPU sans bruit, 128 épisodes par couple seed et niveau. Au niveau 3, 0 et 1 chute ; au niveau 6, 37 et 35. Au niveau 6, la balle peut rouler, la direction d’arrivée varie et la vitesse commandée passe de 2–4 à 3–6 m/s. La distance maximale change aussi de 1,8 à 1,5 m, ainsi que la fraction de ballons initialement hors champ. Les niveaux 4 et 5 n’ont pas été rencontrés. Le test mesure la généralisation au niveau 6 dans son ensemble.
 
-Sources · synthèse chiffrée du coordinateur, « Tir, 4000 it. » ; vidéo tir_4000it_niveau3.mp4.
+Sources · sources-evaluations.md, eval4000.py ; play_football_env_cfg.py, niveaux du tir ; vidéo tir_4000it_niveau3.mp4.
 -->
 
 ---
@@ -486,10 +526,12 @@ Sources · synthèse chiffrée du coordinateur, « Tir, 4000 it. » ; vidéo tir
   </div>
 </div>
 <div class="grid-three" style="margin-top: 17px">
-  <div class="paper-card"><strong>Niveau 0</strong><p>Trajectoires proches de l’axe.</p></div>
-  <div class="paper-card"><strong>Niveau 1</strong><p>Angles et vitesses plus variés.</p></div>
-  <div class="paper-card"><strong>Niveau 2</strong><p>Arrivées plus difficiles, contrôle plus serré.</p></div>
+  <div class="paper-card"><strong>Niveau 0 · ±8°</strong><p>0,90–1,10 m/s au tirage<br>0,60 s de contrôle</p></div>
+  <div class="paper-card"><strong>Niveau 1 · ±20°</strong><p>1,05–1,40 m/s au tirage<br>0,80 s de contrôle</p></div>
+  <div class="paper-card"><strong>Niveau 2 · ±32°</strong><p>1,25–1,65 m/s au tirage<br>1,00 s de contrôle</p></div>
 </div>
+
+<p class="takeaway">Dès le niveau 1, le contrôle dure plus longtemps dans une zone plus serrée.</p>
 
 <!--
 La réception n’est pas un tir faible. Il faut prendre un ballon déjà mobile, lui retirer de la vitesse avec un pied, puis tenir une fenêtre de contrôle sans le pincer ni le retoucher. Le curriculum élargit notamment les angles, décalages et vitesses, puis resserre la fenêtre de contrôle.
@@ -506,20 +548,21 @@ Sources · architecte-skill/logs/next_skill/PLAN.md, sections « Contrat de la t
 <div class="split">
   <div class="metric-list">
     <div class="metric-line"><strong>0/64 réussites</strong><span>Témoin à action nulle · niveau 0</span></div>
-    <div class="metric-line"><strong>30/256 réussites</strong><span>Témoin maintenu debout · niveau 0</span></div>
+    <div class="metric-line"><strong>9/64 réussites</strong><span>Témoin maintenu debout · niveau 0</span></div>
   </div>
   <div class="sketch" v-click="1">
     <div class="sketch-row"><div class="sketch-box red"><strong>20/32</strong><span>Contacts valides au pas 1</span></div><SketchArrow/><div class="sketch-box green"><strong>27/32</strong><span>Contacts valides au pas 2</span></div></div>
-    <p class="sketch-note">Mêmes départs, mesure après l’impact.</p>
+    <p class="sketch-note">Au pas 2, 19 des 27 retouchent pendant la grâce.</p>
+    <p class="caption">Robot passif · mêmes 32 départs · contact d’environ deux pas</p>
   </div>
 </div>
 
-<p class="takeaway" v-click="1">Un contact valide ouvre le test de contrôle.</p>
+<p class="takeaway" v-click="1">La fenêtre de contrôle s’ouvre seulement après la grâce, sans second contact.</p>
 
 <!--
 Les témoins ne sont pas des politiques apprises. Ils séparent la réussite mécanique passive de la réussite de la tâche. Les 32 cas sont appariés. Lorsque la mesure d’amorti passe à touch_step + 1, 28/32 passent le seuil de vitesse, un contact à deux pieds est rejeté, d’où 27/32 valides. Parmi eux 19 ont un second contact dans la fenêtre de grâce et ne livrent donc pas une réception valable. Le test vise le premier contact, pas le taux final de réception.
 
-Sources · pipeline-reception/logs/receiving/REPORT.md, « Politique nulle » et « Décidé par Martin » ; commit 51d3e48 ; témoin debout dans le brief du coordinateur.
+Sources · pipeline-reception/logs/receiving/REPORT.md, « Politique nulle » et « Décidé par Martin » ; commit 51d3e48.
 -->
 
 ---
@@ -530,6 +573,7 @@ Sources · pipeline-reception/logs/receiving/REPORT.md, « Politique nulle » et
 
 <RunChart kind="bruit"/>
 
+<p class="caption">Run initial · premières traces à l’itération 300 (s17) et 200 (s29)</p>
 <p class="takeaway">Les deux politiques initiales deviennent de plus en plus bruyantes.</p>
 
 <!--
@@ -544,17 +588,18 @@ Sources · Trackio, Policy/mean_std, receive-full-20261223-105021_s17/s29, recei
 
 # Avec le bruit, le contrôle se dégrade
 
-<div class="split">
+<div class="split noise-test">
   <div>
     <table class="data-table">
-      <thead><tr><th>Même politique · niveau 0</th><th>Réussites</th></tr></thead>
-      <tbody><tr><td>Écart-type 0</td><td>96/96</td></tr><tr><td>0,62</td><td>95/96</td></tr><tr><td>1,03</td><td>90/96</td></tr><tr><td>2,07</td><td>51/96</td></tr></tbody>
+      <thead><tr><th>Écart-type</th><th>Réussites</th><th>‖Δa‖² brut</th></tr></thead>
+      <tbody><tr><td>0</td><td>96/96</td><td>33</td></tr><tr><td>0,62</td><td>95/96</td><td>74</td></tr><tr><td>1,03</td><td>90/96</td><td>139</td></tr><tr><td>2,07</td><td>51/96</td><td>334</td></tr></tbody>
     </table>
+    <p class="caption">Même checkpoint · niveau 0 · plafond 25</p>
   </div>
   <div class="metric-list">
     <div class="metric-line"><strong>Niveau 0 · 99,8 % / 99,4 %</strong><span>Évaluation sans bruit, s17 / s29</span></div>
     <div class="metric-line"><strong>Niveau 1 · 28 % / 16 %</strong><span>512 épisodes par niveau et par seed · it. 1 500</span></div>
-    <div class="metric-line"><strong>En entraînement</strong><span>Exploration montée à 2,07 / 2,24 · curriculum bloqué au niveau 0</span></div>
+    <div class="metric-line"><strong>En entraînement</strong><span>s17 reste au niveau 0. s29 passe environ 35 itérations au niveau 1 puis redescend.</span></div>
   </div>
 </div>
 
@@ -564,28 +609,27 @@ $$
 r_{\Delta a,t}=-w\min\!\bigl(\lVert a_t-a_{t-1}\rVert_2^2,\ C\bigr)
 $$
 
-<p>Au-dessus du plafond, augmenter la variation ne change plus cette pénalité.</p>
+<p>La variation brute moyenne dépasse le plafond même sans bruit d’action.</p>
 </div>
 
-<p class="takeaway">À fort bruit, des actions très différentes coûtaient la même chose.</p>
+<p class="takeaway">L’entropie pousse σ vers le haut. La pénalité saturée cesse de le freiner.</p>
 
 <!--
-Le balayage garde une politique et 96 épisodes par condition. La synthèse ne documente pas explicitement l’identifiant du checkpoint du balayage. Le rapport Pipeline identifie s17 à 1 500 pour une autre mesure à std 2,07. Ne pas fusionner ces protocoles sans preuve.
-Expliquer le plafonnement : quand action_rate est déjà au plafond, agiter davantage les articulations ne coûte rien de plus sur ce terme. Même problème de signal pour la posture en grande fente : le coût restait voisin de sa borne sur presque tout l’épisode. C’est le même motif d’un signal devenu plat que pour le limiteur de pitch, avec une origine différente. Le rapport CPU à la configuration corrigée rapporte d’autres fréquences de saturation (selon sa mesure).
+Le balayage garde un checkpoint et 96 épisodes par condition. L’écart-type 2,07 est celui du premier run s17 à 1500 selon la source. Une moyenne brute supérieure à 25 ne donne pas la fraction exacte des pas saturés. Sur chaque pas saturé, le terme action_rate ne distingue plus deux variations au-dessus du plafond. L’optimisation conserve néanmoins le bonus d’entropie, qui favorise une gaussienne plus large. s29 transite vers le niveau 1 à 1340, vaut exactement 1 de 1341 à 1375, transite vers le niveau 0 à 1376 et vaut exactement 0 à 1377. s17 reste au niveau 0.
 
-Sources · Trackio, receive-full-20261223-105021_s17 et s29, Policy/mean_std à 1500 (2,0664 et 2,2387), runs eval_l0/eval_l1 ; brief du coordinateur, balayage et diagnostic ; pipeline-reception/logs/receiving/REPORT.md, « Saturation ».
+Sources · Trackio, receive-full-20261223-105021_s17/s29 et eval_l0/eval_l1 ; sources-evaluations.md ; bruit.md ; commit d34747f.
 -->
 
 ---
 
 <p class="eyebrow">Réception · redémarrage depuis zéro</p>
 
-# Les coûts corrigés changent la posture
+# Après correction, le robot reçoit debout
 
 <div class="video-pair media">
   <div>
     <video src="/controle_1500it_niveau0.mp4" poster="/controle_1500it_niveau0.jpg" controls preload="metadata" playsinline aria-label="Ancien run de réception, posture en grande fente"></video>
-    <p class="caption">Ancien run · niveau 0 · grande fente</p>
+    <p class="caption">Ancien run · niveau 0 · it. 1 500 · grande fente</p>
   </div>
   <div>
     <video src="/nouveau_450it_s17_niveau0.mp4" poster="/nouveau_450it_s17_niveau0.jpg" controls preload="metadata" playsinline aria-label="Run de réception corrigé, seed 17, posture droite"></video>
@@ -593,14 +637,14 @@ Sources · Trackio, receive-full-20261223-105021_s17 et s29, Policy/mean_std à 
   </div>
 </div>
 
-<div style="margin-top: 14px"><ReceptionUpdate initial/></div>
+<p class="caption">Coût brut moyen avant plafonnement, it. 440–459 · s17 : 1,25 → 0,38 · s29 : 0,96 → 0,44</p>
 
-<p class="takeaway">L’écart-type redescend à 0,89 vers 450 itérations.</p>
+<p class="takeaway">Reparti de zéro, le bruit passe de 1,00 à 0,89 vers l’itération 450.</p>
 
 <!--
-Montrer d’abord la fente, puis la réception plus droite. Le cap de posture était presque constamment atteint selon la mesure initiale ; vers 450 itérations, il est atteint dans 5 à 7 % des cas selon la synthèse. Le run corrigé repart de zéro. Les changements sont groupés : coût de variation des actions réduit, bonus d’entropie réduit, plafond de mouvement relevé et échecs graves davantage pénalisés. On ne peut pas attribuer le résultat à un seul changement.
+Les vidéos illustrent deux postures à des itérations différentes. La seed de la vidéo ancienne n’est pas identifiée dans le fichier. En revanche la somme des cinq Metrics/receive/cost_*_per_s, moyennée sur les mêmes itérations 440–459 à chaque seed, baisse dans les deux cas. Elle inclut posture, vitesse angulaire du tronc, auto-collisions, limites articulaires et glissement du pied. Comparer les fréquences de saturation serait biaisé : le plafond a changé de 0,1 à 1. Les changements incluent action_rate, entropie, plafond de mouvement et pénalités d’échec. La comparaison groupée ne permet pas de les isoler.
 
-Sources · commits d34747f, 8eb1215, fe9816e, 7aa3788 et b7214e8 ; pipeline-reception/logs/receiving/REPORT.md ; Trackio, receive-full-20261223-131433_s17/s29, std vers itération 450 ; évaluations provisoires et médias transmis par le coordinateur.
+Sources · commits d34747f, 8eb1215, fe9816e, 7aa3788 et b7214e8 ; pipeline-reception/logs/receiving/REPORT.md ; Trackio, receive-full-20261223-105021_s17/s29 et 131433_s17/s29 ; vidéos controle_1500it_niveau0.mp4 et nouveau_450it_s17_niveau0.mp4.
 -->
 
 ---
@@ -614,7 +658,7 @@ Sources · commits d34747f, 8eb1215, fe9816e, 7aa3788 et b7214e8 ; pipeline-rece
 <p class="takeaway">La descente de niveau dépend désormais des chutes répétées.</p>
 
 <!--
-Première transition vers le niveau 1, it. 732 pour s17 (moyenne de niveau 0,958 sur le lot, premier niveau entièrement à 1 à 733) et 774 pour s29. La règle initiale rétrogradait trop vite dès que la réussite baissait après la montée. Les deux seeds ont fait plusieurs allers-retours entre niveaux 0 et 1. Le nouveau critère requiert une série prolongée de blocs avec trop de chutes. Les segments de reprise démarrent à l’itération 1000 sur le même axe, sans interpolation entre les fichiers et avec un changement de code.
+Première transition vers le niveau 1, it. 732 pour s17 (moyenne de niveau 0,958 sur le lot, premier niveau entièrement à 1 à 733) et 774 pour s29. Les deux seeds ont fait plusieurs allers-retours avec l’ancienne règle, qui rétrogradait dès que la réussite baissait. Le nouveau critère requiert une série prolongée de blocs avec trop de chutes. À partir de 1000, on retient la reprise avec la nouvelle règle et on écarte les pas superposés de l’ancienne branche s29. Les traces sont arrêtées à 1500 pour rester sur le même instantané que les évaluations.
 
 Sources · Trackio, receive-full-20261223-131433_s17/s29 et receive-full-20261223-135224_s17/s29 ; journaux Modal correspondants ; commit 19fc0ae ; résultats en cours, 23/12/2026.
 -->
@@ -623,16 +667,16 @@ Sources · Trackio, receive-full-20261223-131433_s17/s29 et receive-full-2026122
 
 <p class="eyebrow">Réception · évaluation provisoire</p>
 
-# Monter d’un niveau peut coûter le précédent
+# Après reprise, le niveau 0 recule
 
 <ReceptionUpdate/>
 
-<p class="takeaway">La seed 29 montre un signe d’oubli du niveau 0.</p>
+<p class="takeaway">Les deux seeds reculent au niveau 0 par rapport au premier run, surtout s29.</p>
 
 <!--
-Forcer les deux niveaux en évaluation sans bruit, avec 192 épisodes par combinaison seed-niveau. Le recul de s29 au niveau 0 par rapport au jalon initial est compatible avec un oubli pendant l’apprentissage du niveau 1. Les scores au niveau 1 restent modestes. Le run est encore en cours le 23 décembre 2026. Revoir les résultats avant la présentation en mettant à jour metrics/reception-en-cours.json.
+Évaluation sans bruit, niveau forcé, 512 départs par combinaison seed et niveau, seed de départ 701. Numérateurs s17 : 449, 166, 1 ; s29 : 275, 123, 5. Le premier run à 1500 avait 99,8 % / 99,4 % au niveau 0. Le recul est compatible avec un oubli, mais comparer deux runs aux réglages différents ne démontre pas à lui seul un oubli au sein du run corrigé. Les valeurs sont figées au checkpoint 1500, datées du 23 décembre 2026.
 
-Sources · résultats du jalon 1400 transmis par le coordinateur ; protocole d’évaluation tests/check_receiving.py.
+Sources · Trackio, receive-full-20261223-135224_s17/s29_eval_l0/l1/l2, step 1500 ; journal de lancement Modal et tests/check_receiving.py pour le protocole.
 -->
 
 ---
@@ -655,9 +699,9 @@ Sources · résultats du jalon 1400 transmis par le coordinateur ; protocole d�
 
 <!--
 Les tentatives peuvent être préemptées au milieu d’un entraînement. Le runner conserve des états vérifiables et repart du dernier état exploitable. Les identifiants de tentative changent, l’axe correspond toujours aux itérations effectives du run. Pour la courbe corrigée, les deux plages d’itérations restent séparées : le changement de règle du curriculum est un redémarrage checkpoint explicite, distinct d’une préemption automatique.
-Modal, deux seeds sur L4, environ 1,80 $/h ; coût mesuré de 4,38 $ le 23/12 à 15 h 09. C’est un relevé ponctuel du coordinateur.
+Modal, deux seeds sur L4, environ 1,80 $/h ; relevé ponctuel de 4,38 $ le 23/12 à 15 h 09.
 
-Sources · pipeline-reception/logs/receiving/HANDOFF.md ; logs/modal des runs ; scripts/modal_receiving.py, commits 5decf66 et afb6beb ; run-wandb-kaggle/logs/perception/lot5_pitch_limit/REPORT.md, suivi Trackio ; relevé du coordinateur.
+Sources · pipeline-reception/logs/receiving/HANDOFF.md ; logs/modal des runs ; scripts/modal_receiving.py, commits 5decf66 et afb6beb ; lot5_pitch_limit/REPORT.md, suivi Trackio ; relevé Modal du 23/12.
 -->
 
 ---

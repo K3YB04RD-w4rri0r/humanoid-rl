@@ -41,7 +41,7 @@
 .deck-intro { max-width: 770px; margin-bottom: 17px !important; color: var(--muted); }
 .caption { color: var(--muted); font-size: 17px; margin-top: 8px !important; }
 .formula { border-left: 3px solid #a9c5ae; margin-top: 15px; padding: 3px 14px; }
-.formula .katex-display { font-size: .99em; margin: .25em 0; text-align: left; }
+.formula .katex-display { color: #181716; font-size: 1.12em; margin: .25em 0; text-align: left; }
 .formula .katex-display > .katex { text-align: left; }
 .formula p { font-size: 17px; color: var(--muted); }
 .takeaway {
@@ -69,6 +69,7 @@
   min-height: 403px;
 }
 .cover-grid p { color: #e1dbd4; font-size: 23px; }
+.cover-slide h1 + p { opacity: 1; }
 .cover-grid img { border-radius: 12px; }
 .cover-grid .caption { font-size: 15px; }
 .split { display: grid; grid-template-columns: 1fr 1fr; gap: 30px; align-items: start; }
@@ -99,6 +100,16 @@
 .data-table th, .data-table td { border-bottom: 1px solid var(--line); padding: 9px 10px; text-align: left; }
 .data-table th { font-size: 16px; font-weight: 500; color: var(--muted); }
 .data-table td strong { color: var(--green); font-weight: 600; }
+.reward-history { font-size: 17px; margin-top: 12px; }
+.reward-history th, .reward-history td { padding: 7px 8px; }
+.reward-history code { font: 500 14px/1.2 var(--mono); }
+.replay-summary { border-top: 1px solid var(--line); font-size: 19px; margin-top: 17px; padding-top: 8px; }
+.replay-summary strong { font-weight: 600; }
+.noise-test .data-table th, .noise-test .data-table td { padding-block: 6px; }
+.noise-test .metric-list { gap: 5px; }
+.noise-test .metric-line { padding-block: 4px; }
+.slide-folio { color: #625e59; font: 500 14px/1 var(--mono); position: absolute; right: 54px; top: 39px; }
+.slidev-page:has(.cover-slide) .slide-folio, .slidev-page:has(.closing-slide) .slide-folio { color: #d6d2cc; }
 .closing-slide .paper-card { border-color: #66605b; background: transparent; }
 .closing-slide .paper-card p, .closing-slide .caption { color: #ddd6cf; }
 .closing-slide .takeaway { border-color: #66605b; color: #c8dfbe; }
