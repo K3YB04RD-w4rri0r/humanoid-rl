@@ -155,7 +155,7 @@ def milestones(cfg, seed):
   final = cfg["iterations"] - 1
   if cfg["phase"] == "full":
     return [(step, level) for step in (1500, 3000, 4500, final) if step <= final for level in range(3)]
-  steps = [400, 800] if cfg["phase"] == "pilot" else []
+  steps = [400, 800] if cfg["phase"] == "pilot" else [100]
   result = [(step, 0) for step in sorted({final, *(step for step in steps if step < final)})]
   if cfg["phase"] == "pilot" and seed == cfg["seeds"][0]:
     result.insert(0, (None, 0))
@@ -192,7 +192,9 @@ def seed_task(cfg, run, seed, volume_name):
   live = telemetry / name
   artifacts.mkdir(parents=True, exist_ok=True)
   live.mkdir(parents=True, exist_ok=True)
-  (live / "run.json").write_text(json.dumps({**cfg, "seed": seed, "attempt": slot}, indent=2))
+  metadata = live / ".run.json.partial"
+  metadata.write_text(json.dumps({**cfg, "seed": seed, "attempt": slot}, indent=2))
+  metadata.replace(live / "run.json")
   volume.commit()
   print(f"{name} commit={cfg['commit']}", flush=True)
 
@@ -291,6 +293,7 @@ def seed_task(cfg, run, seed, volume_name):
     next_snapshot = 0.0
     period = 25 if cfg["phase"] == "smoke" else 115
     deadline = time.monotonic() + cfg["timeout"] - 150
+    finished = False
     while True:
       status = train.poll() if train else 0
       if status not in (0, None):
@@ -298,9 +301,14 @@ def seed_task(cfg, run, seed, volume_name):
       # Fetch milestones promptly even between periodic Volume commits.
       wanted = {f"model_{step}.pt" for step, _ in pending if step is not None and step not in checks}
       ready = any(p.name in wanted and zipfile.is_zipfile(p) for p in logs.glob("*/*/model_*.pt"))
-      if time.monotonic() >= next_snapshot or ready:
+      if time.monotonic() >= next_snapshot or ready or (status == 0 and not finished):
         snapshot()
         next_snapshot = time.monotonic() + period
+      if status == 0 and not finished:
+        finished = True
+        missing = {step for step, _ in pending if step is not None} | {final}
+        if missing - checks.keys():
+          raise RuntimeError(f"Missing completed checkpoints: {sorted(missing - checks.keys())}")
       if evaluator and evaluator.poll() is not None:
         if evaluator.returncode:
           raise RuntimeError(f"Evaluation {current_eval} exited with code {evaluator.returncode}")
@@ -413,8 +421,8 @@ def launch(args):
         raise ValueError("Reprise requires the original commit and all original parameters.")
       # The previous detached App must have stopped before a new one can write.
       apps = json.loads(subprocess.check_output(["modal", "app", "list", "--json", "--limit", "0"]))
-      active = [a for a in apps if a.get("App ID") == ledger.get(f"{run}:app")]
-      if not active or active[0].get("State", "").lower() != "stopped":
+      active = [a for a in apps if a.get("app_id") == ledger.get(f"{run}:app")]
+      if not active or active[0].get("state", "").lower() != "stopped":
         raise ValueError("Stop the previous App and verify its state before resuming.")
       if not ledger.put(f"{run}:manual-resume", True, skip_if_exists=True):
         raise ValueError("The single manual relaunch for this run was already used.")
