@@ -91,8 +91,8 @@ def shooting(database):
 
 
 def receiving(database):
-  # Keep the original iteration axis. The restart has a different config and
-  # a gap in the recorded history, so a chart must draw these segments apart.
+  # Freeze at the evaluation checkpoint and let the replayed run own the
+  # original iteration numbers from 1000 onwards.
   runs = []
   for seed in (17, 29):
     for date, phase, first in (
@@ -101,7 +101,8 @@ def receiving(database):
       ("135224", "reprise", 1000),
     ):
       name = f"receive-full-20261223-{date}_s{seed}"
-      points = read_run(database, name, first=first)
+      last = 999 if phase == "corrigé" else 1500
+      points = [(step, metrics) for step, metrics in read_run(database, name, first=first) if step <= last]
       std = [
         [step, round(metrics[ACTION_STD], 4)]
         for step, metrics in points

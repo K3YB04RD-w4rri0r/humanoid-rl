@@ -7,7 +7,7 @@ const colors = { 17: '#376749', 29: '#674395', 42: '#376749', 43: '#674395' }
 const plot = { left: 52, right: 817, top: 36, bottom: 219 }
 const axes = {
   tir: { end: 4000, x: [0, 1000, 2000, 3000, 4000], y: [0, 1, 2, 3], max: 3, label: 'Niveau du curriculum' },
-  bruit: { end: 1700, x: [0, 400, 800, 1200, 1600], y: [0.5, 1, 1.5, 2, 2.5], min: 0.5, max: 2.5, label: 'Écart-type des actions (unités normalisées)' },
+  bruit: { end: 1500, x: [0, 300, 600, 900, 1200, 1500], y: [0.5, 1, 1.5, 2, 2.5], min: 0.5, max: 2.5, label: 'Écart-type des actions (unités normalisées)' },
   reception: { end: 1500, x: [0, 300, 600, 900, 1200, 1500], y: [0, 1], max: 1, label: 'Niveau du curriculum' },
 }
 const axis = computed(() => axes[props.kind])
@@ -73,7 +73,7 @@ const format = value => new Intl.NumberFormat('fr-FR').format(value)
       </span>
       <span v-if="kind === 'bruit'">Courbes hautes · run initial</span>
       <span v-if="kind === 'bruit'">Courbes basses · run corrigé</span>
-      <span v-if="kind === 'reception'">Interruption de traces avant la reprise à 1 000</span>
+      <span v-if="kind === 'reception'">Nouvelle règle et reprise à 1 000</span>
     </div>
   </div>
 </template>
