@@ -394,10 +394,12 @@ class Script:
     feet: tuple[float, float] = (0.0, 0.0),
     other: float = 0.0,
     envs: slice = slice(None),
+    lift: tuple[float, float] = (0.0, 0.0),
   ) -> tuple[torch.Tensor, torch.Tensor]:
     """ball = (x, y, vx); feet = (left, right) force in N on one substep; other = non-foot force.
-    Returns (done, reward) of this step."""
-    self.set_ball(*ball, envs=envs)
+    lift = the ball's height above rest and vertical speed. Returns (done, reward) of this step."""
+    self.set_ball(*ball, z=BALL_RADIUS + lift[0], envs=envs)
+    self.ball.data.root_link_lin_vel_w[envs, 2] = lift[1]
     self.feet_forces[:] = 0.0
     self.other_forces[:] = 0.0
     left = self.command.left_column
@@ -535,6 +537,19 @@ def check_rules(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   )
   result = run(s_first=0.97, s_out=0.94)
   check("natural braking over two steps does not count", "first_deceleration" not in paid, str(result))
+  # The braking is paid only if the ball stays down (level 0: apex within 3 cm of its rest height).
+  for name, lift, pays in (
+    ("ball on the ground: paid", (0.0, 0.0), True),
+    ("small rebound, apex 1.4 cm: paid", (0.009, 0.3), True),
+    ("taking off, apex 4.2 cm while still 0.9 cm up: not paid", (0.009, 0.8), False),
+    ("already 4 cm up and falling: not paid", (0.04, -0.3), False),
+  ):
+    result = run(events={33: {"ball": (0.2, 0.02, -0.5), "lift": lift}})
+    check(
+      name,
+      paid.get("first_deceleration", []) == ([33] if pays else []) and bool(command.valid_touch[0]),
+      f"{result}, paid at {paid.get('first_deceleration', [])}",
+    )
   on_ball = {"ball": (0.2, 0.02, -0.5), "feet": (20.0, 0.0)}
   result = run(events={33: on_ball})
   check("the same foot still on the ball at the next step counts", result == ("success", 70), str(result))
@@ -781,6 +796,17 @@ def check_returns(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
         (-5.019, -5.037),
       ),
       ("still until the time-out", costs, {"touch": 999}, (-1.815, -3.340)),
+      (
+        "contact lifting the ball: unpaid, control broken",
+        costs,
+        {
+          "events": {
+            33: {"ball": (0.2, 0.02, -0.5), "lift": (0.009, 0.8)},
+            41: {"ball": (0.2, 0.0, 0.2), "lift": (0.04, 0.0)},
+          }
+        },
+        (-1.237, -2.135),
+      ),
       ("valid contact, control broken", costs, {"events": {50: {"ball": (0.2, 0.0, 0.9)}}}, (-0.485, -1.383)),
       ("successful reception", costs, {}, (1.811, 0.913)),
     )
@@ -796,7 +822,9 @@ def check_returns(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   check("waiting at no cost is still negative", free < -0.1, f"{free:+.3f}")
   for i, regime in enumerate(("std 1.0", "worst")):
     order = [results[n][i] for n in results]
-    check(f"{regime}: fall < still < partial < success", all(a < b for a, b in zip(order, order[1:], strict=False)))
+    check(
+      f"{regime}: fall < still < unpaid < partial < success", all(a < b for a, b in zip(order, order[1:], strict=False))
+    )
   for name, (func, params) in saved.items():
     manager.get_term_cfg(name).func, manager.get_term_cfg(name).params = func, params
 

@@ -141,6 +141,7 @@ FALL_HEIGHT = 0.3
 FAR_DISTANCE = 4.0
 TIMEOUT_STEPS = 200
 """4 s at 50 Hz, without a valid first contact."""
+GRAVITY = 9.81
 GAMMA = 0.99
 """PPO's discount, shared with the approach potential (config/k1/rl_cfg.py)."""
 LATERAL_FACE = 0.55
@@ -238,7 +239,8 @@ class ReceiveCommand(CommandTerm):
     self._ball_speed_prev = reals()
     # Per step, read by the rewards.
     self.decel_fraction = reals()
-    """Fraction of s_in removed, on the step a first contact is judged valid, else 0."""
+    """Fraction of s_in removed, on the step a first contact is judged valid with the ball staying down,
+    else 0."""
     self.retention = reals()
     """exp(-(s / s_max)^2) on the window's steps before the first break, else 0."""
     self.success_now = flags()
@@ -430,7 +432,11 @@ class ReceiveCommand(CommandTerm):
     self.done |= ending
     self.fell |= fell
 
-    self.decel_fraction = torch.where(valid, (drop / self.s_in.clamp(min=1e-6)).clamp(0.0, 1.0), 0.0)
+    # The braking is only paid if the ball stays down. A ball squeezed by the foot is still low on
+    # the judged step but leaving the ground, so the test is on the apex it is headed for.
+    apex = pos[:, 2] - BALL_RADIUS + torch.square(vel[:, 2].clamp(min=0.0)) / (2.0 * GRAVITY)
+    paid = valid & (apex <= self.max_height)
+    self.decel_fraction = torch.where(paid, (drop / self.s_in.clamp(min=1e-6)).clamp(0.0, 1.0), 0.0)
     max_speed = self.max_ball_speed.clamp(min=1e-6)
     self.retention = torch.where(holding & ~fatal, torch.exp(-torch.square(torch.norm(vel, dim=-1) / max_speed)), 0.0)
     self.success_now = ending & (outcome == SUCCESS)
