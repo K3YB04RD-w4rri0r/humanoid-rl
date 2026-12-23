@@ -13,6 +13,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 REPO = Path("/opt/receiving")
@@ -154,7 +155,8 @@ def publish(source, target, checkpoint=False):
 def milestones(cfg, seed):
   final = cfg["iterations"] - 1
   if cfg["phase"] == "full":
-    return [(step, level) for step in (1500, 3000, 4500, final) if step <= final for level in range(3)]
+    steps = sorted({final, *(step for step in (1500, 3000, 4500) if step < final)})
+    return [(step, level) for step in steps for level in range(3)]
   steps = [400, 800] if cfg["phase"] == "pilot" else [100]
   result = [(step, 0) for step in sorted({final, *(step for step in steps if step < final)})]
   if cfg["phase"] == "pilot" and seed == cfg["seeds"][0]:
@@ -164,11 +166,13 @@ def milestones(cfg, seed):
 
 def stop_process(process):
   if process is not None and process.poll() is None:
-    os.killpg(process.pid, signal.SIGTERM)
+    with suppress(ProcessLookupError):
+      os.killpg(process.pid, signal.SIGTERM)
     try:
       process.wait(timeout=8)
     except subprocess.TimeoutExpired:
-      os.killpg(process.pid, signal.SIGKILL)
+      with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
       process.wait()
 
 
@@ -273,7 +277,8 @@ def seed_task(cfg, run, seed, volume_name):
         "-c",
         "import torch, warp as wp; wp.init(); "
         "assert torch.cuda.is_available() and wp.get_cuda_devices(); "
-        "print(torch.__version__, torch.cuda.get_device_name(0))",
+        "assert torch.ones(1, device='cuda:0').sum().item() == 1; "
+        "print(torch.__version__, torch.cuda.get_device_name(0), torch.cuda.mem_get_info(0))",
       ],
       cwd=REPO,
       env=env,
@@ -427,12 +432,13 @@ def launch(args):
         raise ValueError("Reprise requires the original commit and all original parameters.")
       # The previous detached App must have stopped before a new one can write.
       apps = json.loads(subprocess.check_output(["modal", "app", "list", "--json", "--limit", "0"]))
-      active = [a for a in apps if a.get("app_id") == ledger.get(f"{run}:app")]
+      previous_app = ledger.get(f"{run}:app")
+      active = [a for a in apps if a.get("app_id") == previous_app]
       if not active or active[0].get("state", "").lower() != "stopped":
         raise ValueError("Stop the previous App and verify its state before resuming.")
-      if not ledger.put(f"{run}:manual-resume", True, skip_if_exists=True):
+      if ledger.get(f"{run}:manual-resume"):
         raise ValueError("The single manual relaunch for this run was already used.")
-    elif not ledger.put(f"{run}:config", cfg, skip_if_exists=True):
+    elif ledger.get(f"{run}:config") is not None:
       raise ValueError("Run already exists. Use --resume or choose another ID.")
 
   with tempfile.TemporaryDirectory() as temp:
@@ -465,6 +471,10 @@ def launch(args):
     else:
       remote = app.function(**options, gpu=args.gpu, timeout=cfg["timeout"])(seed_task)
       with modal.enable_output(), app.run(detach=True):
+        # Reserve only after the image build succeeds. These puts also exclude concurrent launches.
+        key, value = ("manual-resume", True) if args.resume else ("config", cfg)
+        if not ledger.put(f"{run}:{key}", value, skip_if_exists=True):
+          raise ValueError(f"Another launch already reserved {run}.")
         ledger[f"{run}:app"] = app.app_id
         print(f"Modal app {app.app_id}", flush=True)
         for seed in cfg["seeds"]:
