@@ -29,7 +29,7 @@ import json
 import math
 import sys
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -839,6 +839,16 @@ def check_returns(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
 
 def check_curriculum(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
   print("curriculum")
+  started = replace(command.cfg, fixed_level=-1, start_level=2).build(env)
+  check("start level restores the curriculum", started.global_level == started.level == 2)
+  fixed = replace(command.cfg, fixed_level=1, start_level=2).build(env)
+  check("fixed level overrides the curriculum start", fixed.global_level == 2 and fixed.level == 1)
+  try:
+    replace(command.cfg, start_level=3)
+  except ValueError:
+    check("out-of-range start level is rejected", True)
+  else:
+    check("out-of-range start level is rejected", False)
   command.cfg.fixed_level = -1
   command.global_level = 0
   env.reset()

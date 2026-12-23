@@ -1,14 +1,17 @@
 """Launch and follow ReceiveFootball-Flat-K1 on Modal. See logs/modal/LAUNCH.md."""
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
@@ -23,6 +26,9 @@ VOLUME = "humanoid-receiving"
 RATES = {"T4": 0.000150, "L4": 0.000206, "A10": 0.000275, "L40S": 0.000553, "A100": 0.000608}
 PHASES = {"smoke": (151, 1500), "pilot": (1200, 4200), "full": (6000, 18000)}
 ATTEMPTS = 2
+FULL_ATTEMPTS = 25
+STARTUP_CLEANUP = 125
+LEASE = 120
 # At most two physical cores and 8 GiB per function, including subprocesses.
 HOST_RATE = 2 * 0.0000131 + 8 * 0.00000222
 
@@ -41,7 +47,9 @@ def plan(args, commit):
     raise ValueError("Environments and iterations must be positive.")
   if args.phase == "full" and not args.allow_full:
     raise ValueError("Full requires --allow-full.")
-  ceiling = len(seeds) * ATTEMPTS * (timeout + 90) * (RATES[args.gpu] + HOST_RATE)
+  attempts = FULL_ATTEMPTS if args.phase == "full" else ATTEMPTS
+  budget = timeout if args.phase == "full" else attempts * (timeout + STARTUP_CLEANUP)
+  ceiling = len(seeds) * budget * (RATES[args.gpu] + HOST_RATE)
   if args.phase == "pilot" and (iterations > 1200 or ceiling > 9):
     raise ValueError(f"Pilot exceeds its compute allocation (US${ceiling:.2f} or >1200 iterations).")
   return dict(
@@ -52,11 +60,14 @@ def plan(args, commit):
     iterations=iterations,
     gpu=args.gpu,
     timeout=timeout,
+    budget=budget,
+    attempts=attempts,
+    from_run=args.from_run,
     ceiling=round(ceiling, 2),
   )
 
 
-def training(cfg, seed, name, log_root, checkpoint=None):
+def training(cfg, seed, name, log_root, checkpoint=None, level=0):
   loaded = checkpoint_index(checkpoint) if checkpoint else 0
   cmd = [
     "uv",
@@ -74,6 +85,8 @@ def training(cfg, seed, name, log_root, checkpoint=None):
     str(cfg["iterations"] - loaded),
     "--agent.run-name",
     name,
+    "--agent.save-interval",
+    "50",
     "--agent.logger",
     "wandb",
     "--agent.upload-model",
@@ -86,6 +99,7 @@ def training(cfg, seed, name, log_root, checkpoint=None):
   if cfg["phase"] != "full":
     cmd.extend(("--env.commands.receive.fixed-level", "0"))
   if checkpoint:
+    cmd.extend(("--env.commands.receive.start-level", str(level)))
     cmd.extend(
       (
         "--agent.resume",
@@ -176,6 +190,55 @@ def stop_process(process):
       process.wait()
 
 
+class Preempted(InterruptedError):
+  """Modal signalled the attempt while its input can be replayed."""
+
+
+class SeedBudget:
+  """Prepay bounded slices, so a dead worker cannot lose unreported GPU time."""
+
+  def __init__(self, ledger, key, cfg):
+    self.ledger = ledger
+    self.key = key
+    self.limit = cfg["budget"] - STARTUP_CLEANUP  # one final rejected invocation
+    self.started = time.monotonic()
+    self.deadline = self.started
+    self.slot = None
+    self.before = 0
+    for slot in range(1, cfg["attempts"] + 1):
+      if self.limit - self.before <= STARTUP_CLEANUP:
+        break
+      if ledger.put(f"{key}:lease:{slot}", STARTUP_CLEANUP, skip_if_exists=True):
+        self.slot = slot
+        break
+      self.before += ledger.get(f"{key}:lease:{slot}")
+    if self.slot is None:
+      raise TimeoutError("Seed time budget or attempt limit exhausted.")
+
+  def renew(self):
+    now = time.monotonic()
+    if self.deadline - now > 20:
+      return
+    if self.deadline != self.started and now >= self.deadline:
+      raise TimeoutError("Seed time lease expired.")
+    elapsed = now - self.started
+    runtime = min(self.limit - self.before - STARTUP_CLEANUP, elapsed + LEASE)
+    if runtime <= elapsed:
+      raise TimeoutError("Seed time budget exhausted.")
+    self.ledger[f"{self.key}:lease:{self.slot}"] = STARTUP_CLEANUP + runtime
+    self.deadline = self.started + runtime
+    signal.setitimer(signal.ITIMER_REAL, max(0.001, self.deadline - time.monotonic()))
+
+
+def read_checkpoints(root):
+  return {checkpoint_index(p): p for p in sorted(root.glob("*/checkpoints/*/model_*.pt")) if zipfile.is_zipfile(p)}
+
+
+def checkpoint_level(path):
+  sidecar = path.with_suffix(".level")
+  return int(sidecar.read_text()) if sidecar.exists() else 0
+
+
 def seed_task(cfg, run, seed, volume_name):
   import modal
 
@@ -184,22 +247,24 @@ def seed_task(cfg, run, seed, volume_name):
   root = MOUNT / run
   outputs = root / "artifacts" / f"s{seed}"
   telemetry = root / "telemetry" / f"s{seed}"
+  key = f"{run}:{seed}"
+  if ledger.get(f"{key}:failed"):
+    raise RuntimeError(f"Seed {seed} stopped on a previous error.")
   if (outputs / "complete").exists():
     return "already complete"
-  slot = next(
-    (i for i in range(1, ATTEMPTS + 1) if ledger.put(f"{run}:{seed}:{i}", time.time(), skip_if_exists=True)), None
-  )
-  if slot is None:
-    raise RuntimeError(f"No attempts left for seed {seed}")
+  budget = SeedBudget(ledger, key, cfg)
+  slot = budget.slot
+
+  def deadline_expired(_signum, _frame):
+    raise TimeoutError("Seed time lease expired.")
+
+  signal.signal(signal.SIGALRM, deadline_expired)
+  budget.renew()
   name = f"{run}_s{seed}_a{slot}"
   artifacts = outputs / name
   live = telemetry / name
   artifacts.mkdir(parents=True, exist_ok=True)
   live.mkdir(parents=True, exist_ok=True)
-  metadata = live / ".run.json.partial"
-  metadata.write_text(json.dumps({**cfg, "seed": seed, "attempt": slot}, indent=2))
-  metadata.replace(live / "run.json")
-  volume.commit()
   print(f"{name} commit={cfg['commit']}", flush=True)
 
   # No process writes a large or growing file directly on the Volume.
@@ -216,20 +281,36 @@ def seed_task(cfg, run, seed, volume_name):
     PYTHONUNBUFFERED="1",
     MUJOCO_GL="disable",
     OMP_NUM_THREADS="2",
+    WARP_CACHE_PATH=str(work / "warp"),
   )
   evals = telemetry / "eval"
   evals.mkdir(exist_ok=True)
   seen = {}
-  checks = {}
-  for path in sorted(outputs.glob("*/checkpoints/*/model_*.pt")):
-    checks[checkpoint_index(path)] = path
+  origin = MOUNT / cfg["from_run"] if cfg["from_run"] else None
+  old_checks = read_checkpoints(origin / "artifacts" / f"s{seed}") if origin else {}
+  checks = old_checks | read_checkpoints(outputs)
   last = max(checks, default=-1)
   final = cfg["iterations"] - 1
+  level = checkpoint_level(checks[last]) if last >= 0 else 0
+  metadata = live / ".run.json.partial"
+  metadata.write_text(
+    json.dumps({**cfg, "seed": seed, "attempt": slot, "resume_iteration": last, "resume_level": level}, indent=2)
+  )
+  metadata.replace(live / "run.json")
+  volume.commit()
+  if origin:
+    for source in (origin / "telemetry" / f"s{seed}" / "eval").glob("*.json"):
+      target = evals / source.name
+      if not target.exists():
+        publish(source, target)
   pending = [(step, level) for step, level in milestones(cfg, seed) if not (evals / f"{step}_{level}.json").exists()]
   train = evaluator = None
   current_eval = None
+  cache = None
+  cache_published = False
 
-  def snapshot():
+  def snapshot(include_cache=True):
+    nonlocal cache_published
     sources = [(p, live / p.name) for p in wandb.rglob("run-*.wandb")]
     sources += [(p, live / p.name) for p in work.glob("*.log")]
     sources += [
@@ -243,11 +324,26 @@ def seed_task(cfg, run, seed, volume_name):
         seen[source] = signature
     for source in logs.glob("*/*/model_*.pt"):
       target = artifacts / "checkpoints" / source.parent.name / source.name
-      if not source.is_symlink() and not target.exists():
+      sidecar = source.with_suffix(".level")
+      if not source.is_symlink() and sidecar.is_file() and not target.exists():
+        publish(sidecar, target.with_suffix(".level"))
         publish(source, target, checkpoint=True)
         if target.exists():
           checks[checkpoint_index(target)] = target
     volume.commit()
+    # The first completed iteration certifies that training compiled its kernels.
+    if include_cache and cache and not cache_published and any(logs.glob("*/*/model_*.level")):
+      local_cache = work / "warp"
+      if local_cache.is_dir():
+        try:
+          tarball = shutil.make_archive(str(work / "warp-snapshot"), "gztar", root_dir=local_cache)
+          publish(Path(tarball), cache)
+          volume.commit()
+          cache_published = True
+        except (Preempted, TimeoutError):
+          raise
+        except (OSError, RuntimeError, tarfile.TarError) as error:
+          print(f"Warp cache publication skipped: {error}", flush=True)
 
   def spawn(cmd, logfile):
     print(shlex.join(cmd), flush=True)
@@ -262,13 +358,13 @@ def seed_task(cfg, run, seed, volume_name):
       )
 
   def interrupted(signum, _frame):
-    raise InterruptedError(f"Signal {signum}")
+    raise Preempted(f"Signal {signum}")
 
   signal.signal(signal.SIGTERM, interrupted)
   signal.signal(signal.SIGINT, interrupted)
   try:
     subprocess.run(["nvidia-smi"], check=True, timeout=15)
-    subprocess.run(
+    preflight = subprocess.run(
       [
         "uv",
         "run",
@@ -278,13 +374,30 @@ def seed_task(cfg, run, seed, volume_name):
         "import torch, warp as wp; wp.init(); "
         "assert torch.cuda.is_available() and wp.get_cuda_devices(); "
         "assert torch.ones(1, device='cuda:0').sum().item() == 1; "
-        "print(torch.__version__, torch.cuda.get_device_name(0), torch.cuda.mem_get_info(0))",
+        "print(torch.__version__, torch.cuda.get_device_name(0), torch.cuda.mem_get_info(0)); "
+        "print('warp-version=' + wp.__version__)",
       ],
       cwd=REPO,
       env=env,
       check=True,
       timeout=90,
+      text=True,
+      stdout=subprocess.PIPE,
     )
+    print(preflight.stdout, flush=True)
+    version = re.search(r"^warp-version=([\w.+-]+)$", preflight.stdout, re.MULTILINE)
+    if version:
+      lock = hashlib.sha256((REPO / "uv.lock").read_bytes()).hexdigest()[:16]
+      cache = MOUNT / "warp-cache" / f"{cfg['gpu']}-{version[1]}-{lock}.tar.gz"
+      if cache.is_file():
+        try:
+          shutil.unpack_archive(cache, work / "warp", format="gztar", filter="data")
+        except (Preempted, TimeoutError):
+          raise
+        except (OSError, tarfile.TarError, ValueError) as error:
+          print(f"Warp cache restore skipped: {error}", flush=True)
+          shutil.rmtree(work / "warp", ignore_errors=True)
+    budget.renew()
     if last < final:
       checkpoint = None
       if last >= 0:
@@ -293,19 +406,21 @@ def seed_task(cfg, run, seed, volume_name):
         checkpoint = experiment / checks[last].parent.name / checks[last].name
         checkpoint.parent.mkdir()
         checkpoint.symlink_to(checks[last])
-      train = spawn(training(cfg, seed, name, logs, checkpoint), "train.log")
+      train = spawn(training(cfg, seed, name, logs, checkpoint, level), "train.log")
 
     next_snapshot = 0.0
     period = 25 if cfg["phase"] == "smoke" else 115
-    deadline = time.monotonic() + cfg["timeout"] - 150
     finished = False
     while True:
+      budget.renew()
       status = train.poll() if train else 0
       if status not in (0, None):
         raise RuntimeError(f"Training exited with code {status}")
-      # Fetch milestones promptly even between periodic Volume commits.
-      wanted = {f"model_{step}.pt" for step, _ in pending if step is not None and step not in checks}
-      ready = any(p.name in wanted and zipfile.is_zipfile(p) for p in logs.glob("*/*/model_*.pt"))
+      ready = any(
+        p.with_suffix(".level").is_file() and not (artifacts / "checkpoints" / p.parent.name / p.name).exists()
+        for p in logs.glob("*/*/model_*.pt")
+        if not p.is_symlink()
+      )
       if time.monotonic() >= next_snapshot or ready or (status == 0 and not finished):
         snapshot()
         next_snapshot = time.monotonic() + period
@@ -332,16 +447,21 @@ def seed_task(cfg, run, seed, volume_name):
           raise RuntimeError(f"Missing final checkpoint {final}")
         (outputs / "complete").write_text(name + "\n")
         return name
-      if time.monotonic() >= deadline:
-        raise TimeoutError("Reached the seed deadline before training/evaluation completed")
       time.sleep(3)
   except BaseException as exc:
+    if not isinstance(exc, Preempted):
+      ledger[f"{key}:failed"] = f"{type(exc).__name__}: {exc}"
     (live / "error.txt").write_text(f"{type(exc).__name__}: {exc}\n")
     raise
   finally:
-    stop_process(evaluator)
-    stop_process(train)
-    snapshot()
+    # The allowance is prepaid in every attempt; leave a short best-effort flush on SIGINT.
+    signal.setitimer(signal.ITIMER_REAL, 25)
+    try:
+      stop_process(evaluator)
+      stop_process(train)
+      snapshot(include_cache=False)
+    finally:
+      signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def tracked_paths(commit):
@@ -399,20 +519,28 @@ def cpu_probe(volume_name, probe_id, index):
   return index
 
 
+def require_stopped(app_id):
+  apps = json.loads(subprocess.check_output(["modal", "app", "list", "--json", "--limit", "0"]))
+  if not any(a.get("app_id") == app_id and a.get("state") == "stopped" for a in apps):
+    raise ValueError(f"Stop the source App ({app_id}) and verify its state before launching.")
+
+
 def launch(args):
   commit = git("rev-parse", "HEAD").decode().strip()
   cfg = plan(args, commit)
   run = args.run or f"receive-{args.phase}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}-{uuid.uuid4().hex[:6]}"
   if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", run):
     raise ValueError("Run IDs accept lowercase ASCII letters, digits and hyphens.")
+  if args.from_run and (args.phase != "full" or args.from_run == run or args.cpu_probe):
+    raise ValueError("--from-run requires a distinct full GPU run.")
+  if args.from_run and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", args.from_run):
+    raise ValueError("Invalid source run ID.")
   if args.resume and not args.run:
     raise ValueError("--resume requires the original --run.")
   if git("status", "--porcelain", "--untracked-files=all"):
     raise ValueError("Commit or remove worktree changes before launching.")
   print(
-    json.dumps(
-      {**cfg, "run": run, "volume": args.volume, "attempts": ATTEMPTS, "detached": not args.cpu_probe}, indent=2
-    ),
+    json.dumps({**cfg, "run": run, "volume": args.volume, "detached": not args.cpu_probe}, indent=2),
     flush=True,
   )
   for seed in cfg["seeds"]:
@@ -436,16 +564,21 @@ def launch(args):
     if args.resume:
       if ledger.get(f"{run}:config") != cfg:
         raise ValueError("Reprise requires the original commit and all original parameters.")
-      # The previous detached App must have stopped before a new one can write.
-      apps = json.loads(subprocess.check_output(["modal", "app", "list", "--json", "--limit", "0"]))
-      previous_app = ledger.get(f"{run}:app")
-      active = [a for a in apps if a.get("app_id") == previous_app]
-      if not active or active[0].get("state", "").lower() != "stopped":
-        raise ValueError("Stop the previous App and verify its state before resuming.")
+      require_stopped(ledger.get(f"{run}:app"))
       if ledger.get(f"{run}:manual-resume"):
         raise ValueError("The single manual relaunch for this run was already used.")
     elif ledger.get(f"{run}:config") is not None:
       raise ValueError("Run already exists. Use --resume or choose another ID.")
+
+  if args.from_run:
+    source_cfg = ledger.get(f"{args.from_run}:config")
+    require_stopped(ledger.get(f"{args.from_run}:app"))
+    if not source_cfg or any(source_cfg.get(k) != cfg[k] for k in ("phase", "iterations", "envs", "seeds")):
+      raise ValueError("Source run must have matching phase, iterations, envs and seeds.")
+    for seed in cfg["seeds"]:
+      entries = volume.listdir(f"/{args.from_run}/artifacts/s{seed}", recursive=True)
+      if not any(re.search(r"/checkpoints/[^/]+/model_\d+\.pt$", entry.path) for entry in entries):
+        raise ValueError(f"No published checkpoint for seed {seed} in {args.from_run}.")
 
   with tempfile.TemporaryDirectory() as temp:
     archive = Path(temp) / "source.tar"
@@ -495,6 +628,8 @@ def sync(args):
   volume = modal.Volume.from_name(args.volume)
   prefix = f"/{args.run}/telemetry/"
   root = args.folder
+  if args.run.startswith("receive-full-") and args.tracker:
+    root = root.with_name(root.name + "-raw")
   root.mkdir(parents=True, exist_ok=True)
   signatures_path = root / f".modal-sync-{args.volume}-{args.run}.json"
   signatures = json.loads(signatures_path.read_text()) if signatures_path.exists() else {}
@@ -535,6 +670,18 @@ def import_evaluations(root, tracker_dir, database, run):
   def rates(path):
     counts = json.loads(path.read_text())["rates"]
     return {key: counts[key] / counts["episodes"] for key in metrics}
+
+  if run.startswith("receive-full-"):
+    reader = tracker.wandb_reader()
+    for folder in sorted(root.glob("s*")):
+      rows = {}
+      for path in sorted(folder.glob("*/run-*.wandb"), key=lambda p: int(p.parent.name.rsplit("_a", 1)[-1])):
+        history, _ = reader.read_history(path)
+        # Keep the first published value at an overlapping global iteration.
+        for step, values in history.items():
+          rows.setdefault(step, values)
+      name = f"{run}_{folder.name}"
+      tracker.store(name, rows, f"modal/{name}", quiet=True)
 
   zero = next(root.glob("s*/eval/None_0.json"), None)
   baseline = rates(zero) if zero else {}
@@ -622,6 +769,7 @@ def main():
   start.add_argument("--gpu", choices=RATES, default="L4")
   start.add_argument("--run")
   start.add_argument("--resume", action="store_true")
+  start.add_argument("--from-run")
   start.add_argument("--allow-full", action="store_true")
   start.add_argument("--dry-run", action="store_true")
   start.add_argument("--cpu-probe", action="store_true")

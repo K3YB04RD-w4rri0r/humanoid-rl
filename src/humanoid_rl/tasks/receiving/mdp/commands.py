@@ -179,7 +179,7 @@ class ReceiveCommand(CommandTerm):
     def reals(*shape: int) -> torch.Tensor:
       return torch.zeros(n, *shape, device=device)
 
-    self.global_level = 0
+    self.global_level = cfg.start_level
     """The curriculum's level; an episode latches it at its reset (episode_level)."""
     self.last_step = -1
     """env.common_step_counter of the last advance."""
@@ -707,7 +707,12 @@ class ReceiveCommandCfg(CommandTermCfg):
   fixed_level: int = -1
   """-1: the curriculum's level. 0 to 2: that level, without promotion or demotion."""
 
+  start_level: int = 0
+  """Initial curriculum level. A fixed level still takes precedence."""
+
   def __post_init__(self) -> None:
+    if not isinstance(self.start_level, int) or not 0 <= self.start_level < len(LEVELS):
+      raise ValueError(f"start_level must be 0 to {len(LEVELS) - 1}, got {self.start_level}.")
     if not -1 <= self.fixed_level < len(LEVELS):
       raise ValueError(f"fixed_level must be -1 (curriculum) or 0 to {len(LEVELS) - 1}, got {self.fixed_level}.")
 
