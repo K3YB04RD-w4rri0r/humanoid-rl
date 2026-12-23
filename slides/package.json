@@ -1,0 +1,24 @@
+{
+  "name": "humanoid-rl-experiences",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.2",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "slidev",
+    "build": "slidev build",
+    "export": "slidev export"
+  },
+  "dependencies": {
+    "@fontsource/caveat": "5.3.1",
+    "@fontsource/fira-mono": "5.3.1",
+    "@fontsource/jost": "5.3.1",
+    "@slidev/cli": "53.5.2",
+    "@slidev/theme-default": "0.25.0"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
