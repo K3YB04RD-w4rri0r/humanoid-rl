@@ -565,18 +565,31 @@ class ReceiveCommand(CommandTerm):
 
   def _resample_command(self, env_ids: torch.Tensor) -> None:
     n, device = len(env_ids), self.device
-    index = self.level
-    level = LEVELS[index]
-    origins = self._env.scene.env_origins[env_ids]
+    level = LEVELS[self.level]
 
-    lateral = sample_uniform(-level["lateral"], level["lateral"], (n,), device=device)
-    meeting = origins.clone()
+    def draw(low: float, high: float) -> torch.Tensor:
+      return sample_uniform(low, high, (n,), device=device)
+
+    lateral = draw(-level["lateral"], level["lateral"])
+    angle = draw(-level["angle"], level["angle"])
+    self.launch(env_ids, self.level, lateral, angle, draw(*level["speed"]), draw(*level["time"]))
+
+  def launch(
+    self,
+    env_ids: torch.Tensor,
+    index: int,
+    lateral: torch.Tensor,
+    angle: torch.Tensor,
+    speed: torch.Tensor,
+    time: torch.Tensor,
+  ) -> None:
+    """Start a trial of level index, its ball rolling to the meeting point as given (each (len(env_ids),))."""
+    n, device = len(env_ids), self.device
+    level = LEVELS[index]
+    meeting = self._env.scene.env_origins[env_ids].clone()
     meeting[:, 0] += MEETING_X
     meeting[:, 1] += lateral
     meeting[:, 2] += BALL_RADIUS
-    angle = sample_uniform(-level["angle"], level["angle"], (n,), device=device)
-    speed = sample_uniform(*level["speed"], (n,), device=device)
-    time = sample_uniform(*level["time"], (n,), device=device)
     # This episode's rolling friction: the reset events run before the command.
     friction = self._env.sim.model.geom_friction
     geom = self.ball.indexing.geom_ids[0]
