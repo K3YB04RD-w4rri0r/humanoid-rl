@@ -1,0 +1,15 @@
+{
+  "date": "23/12/2026",
+  "premiereEvaluation": {
+    "reussites": [127, 126],
+    "episodesParSeed": 128
+  },
+  "dernierJalon": {
+    "iteration": 1400,
+    "episodesParSeedEtNiveau": 192,
+    "seeds": [
+      { "seed": 17, "niveau0": 95, "niveau1": 33 },
+      { "seed": 29, "niveau0": 47, "niveau1": 20 }
+    ]
+  }
+}
