@@ -40,3 +40,15 @@ CUDA_VISIBLE_DEVICES= uv run train PlayFootball-Flat-K1 --env.scene.num-envs 8 -
 ```
 
 Experimental, off by default: a head-pitch limiter keeps the pitch target 0.2 rad inside the joint stops and changes it at most 2 rad/s (`mdp/actions.py`; yaw and the other joints are left alone, `last_action` shows the applied target). `PlayFootball-Flat-K1-PitchLimit` is the task with it on, for training and play; with the base task, `--env.actions.joint-pos.head-pitch-limit True` (and `head-pitch-margin`, `head-pitch-rate`) turns it on in training. Same observations and actions: checkpoints load in both.
+
+
+## Receiving
+
+`ReceiveFootball-Flat-K1` (`src/humanoid_rl/tasks/receiving`) is ground reception: a ball rolls at the standing K1, which must cushion its first contact with one foot and keep it just ahead. It reuses the shooting task's robot, camera, filter, actions and physics, and has its own command, observations, rewards, termination and three-level curriculum (`receiving_env_cfg.py`, `mdp/`). It trains from scratch: it loads no shooting checkpoint.
+
+```bash
+uv run train ReceiveFootball-Flat-K1 --env.scene.num-envs 512                  # --env.commands.receive.fixed-level 0 to pin a level
+uv run play ReceiveFootball-Flat-K1 --checkpoint-file latest
+uv run python tests/check_receiving.py                                         # rules, returns, launches (CPU)
+uv run python tests/check_receiving.py --eval --level 0 --checkpoint CKPT      # fixed launches, JSON in logs/receiving/
+```
