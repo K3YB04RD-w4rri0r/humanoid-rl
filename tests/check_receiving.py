@@ -25,9 +25,12 @@ launches. Writes a JSON summary to logs/receiving/.
 """
 
 import argparse
+import importlib.util
 import json
 import math
 import sys
+import tempfile
+import zipfile
 from collections.abc import Callable
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -1153,7 +1156,57 @@ def summarize(records: list[dict]) -> dict:
 
 ##
 
+
+def check_launcher(env: ManagerBasedRlEnv, command: R.ReceiveCommand) -> None:
+  print("launcher: resuming a source run from a pinned iteration")
+  path = Path(__file__).resolve().parents[1] / "scripts" / "modal_receiving.py"
+  spec = importlib.util.spec_from_file_location("modal_receiving", path)
+  assert spec and spec.loader
+  launcher = importlib.util.module_from_spec(spec)
+  spec.loader.exec_module(launcher)
+  with tempfile.TemporaryDirectory() as temp:
+    source, own, evals = Path(temp) / "source", Path(temp) / "own", Path(temp) / "eval"
+
+    def checkpoint(root: Path, step: int, level: int) -> Path:
+      file = root / "a1" / "checkpoints" / "run" / f"model_{step}.pt"
+      file.parent.mkdir(parents=True, exist_ok=True)
+      with zipfile.ZipFile(file, "w") as archive:
+        archive.writestr("data", "x")
+      file.with_suffix(".level").write_text(str(level))
+      return file
+
+    for step, level in ((1500, 1), (2100, 1), (2150, 1), (2200, 2), (3000, 2)):
+      checkpoint(source, step, level)
+    old = launcher.source_checkpoints(source, 2150)
+    check("nothing past the pinned iteration", sorted(old) == [1500, 2100, 2150], str(sorted(old)))
+    check("with its own level", launcher.checkpoint_level(old[2150]) == 1)
+    check("between two checkpoints: the one before", max(launcher.source_checkpoints(source, 2199)) == 2150)
+    check("without a pin: the latest", max(launcher.source_checkpoints(source)) == 3000)
+    names = [f"/r/artifacts/s17/a1/checkpoints/run/model_{step}.pt" for step in (2100, 2150, 2200)]
+    check(
+      "the launch reports the same iteration",
+      launcher.resume_iteration(names, 2160) == 2150
+      and launcher.resume_iteration(names) == 2200
+      and launcher.resume_iteration(names, 100) is None,
+    )
+    # A preemption of the new run: its own checkpoints come after the pinned one.
+    for step in (2150, 2200):
+      checkpoint(own, step, 2)
+    merged = old | launcher.read_checkpoints(own)
+    check(
+      "a preempted new run resumes its own checkpoints",
+      max(merged) == 2200 and own in merged[2200].parents and own in merged[2150].parents,
+    )
+    evals.mkdir()
+    for name in ("None_0", "1500_0", "1500_2", "3000_0", "3000_2"):
+      (evals / f"{name}.json").write_text("{}")
+    kept = [file.stem for file in launcher.source_evaluations(evals, 2150)]
+    check("no evaluation past the pin is imported", kept == ["1500_0", "1500_2", "None_0"], str(kept))
+    check("without a pin: all of them", len(launcher.source_evaluations(evals)) == 5)
+
+
 CHECKS = {
+  "launcher": check_launcher,
   "wiring": check_wiring,
   "launch": check_launch,
   "vision": check_vision,

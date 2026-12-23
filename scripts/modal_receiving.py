@@ -63,6 +63,7 @@ def plan(args, commit):
     budget=budget,
     attempts=attempts,
     from_run=args.from_run,
+    from_iteration=args.from_iteration,
     ceiling=round(ceiling, 2),
   )
 
@@ -239,6 +240,24 @@ def checkpoint_level(path):
   return int(sidecar.read_text()) if sidecar.exists() else 0
 
 
+def source_checkpoints(root, limit=None):
+  """A source run's published checkpoints, none beyond a pinned iteration."""
+  return {step: path for step, path in read_checkpoints(root).items() if limit is None or step <= limit}
+
+
+def source_evaluations(folder, limit=None):
+  """A source run's evaluations to import: the zero baseline, and none beyond a pinned iteration."""
+  steps = ((path, path.stem.split("_")[0]) for path in sorted(folder.glob("*.json")))
+  return [path for path, step in steps if limit is None or not step.isdigit() or int(step) <= limit]
+
+
+def resume_iteration(paths, limit=None):
+  """The last checkpoint iteration among Volume paths, none beyond the pinned one; None if there is none."""
+  found = (re.search(r"/checkpoints/[^/]+/model_(\d+)\.pt$", path) for path in paths)
+  steps = [int(match[1]) for match in found if match]
+  return max((step for step in steps if limit is None or step <= limit), default=None)
+
+
 def seed_task(cfg, run, seed, volume_name):
   import modal
 
@@ -287,8 +306,11 @@ def seed_task(cfg, run, seed, volume_name):
   evals.mkdir(exist_ok=True)
   seen = {}
   origin = MOUNT / cfg["from_run"] if cfg["from_run"] else None
-  old_checks = read_checkpoints(origin / "artifacts" / f"s{seed}") if origin else {}
+  limit = cfg.get("from_iteration")
+  old_checks = source_checkpoints(origin / "artifacts" / f"s{seed}", limit) if origin else {}
   checks = old_checks | read_checkpoints(outputs)
+  if origin and not checks:
+    raise RuntimeError(f"No checkpoint to resume from in {cfg['from_run']}.")
   last = max(checks, default=-1)
   final = cfg["iterations"] - 1
   level = checkpoint_level(checks[last]) if last >= 0 else 0
@@ -299,7 +321,7 @@ def seed_task(cfg, run, seed, volume_name):
   metadata.replace(live / "run.json")
   volume.commit()
   if origin:
-    for source in (origin / "telemetry" / f"s{seed}" / "eval").glob("*.json"):
+    for source in source_evaluations(origin / "telemetry" / f"s{seed}" / "eval", limit):
       target = evals / source.name
       if not target.exists():
         publish(source, target)
@@ -535,6 +557,8 @@ def launch(args):
     raise ValueError("--from-run requires a distinct full GPU run.")
   if args.from_run and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", args.from_run):
     raise ValueError("Invalid source run ID.")
+  if args.from_iteration is not None and (not args.from_run or args.from_iteration < 0):
+    raise ValueError("--from-iteration takes a nonnegative iteration and requires --from-run.")
   if args.resume and not args.run:
     raise ValueError("--resume requires the original --run.")
   if git("status", "--porcelain", "--untracked-files=all"):
@@ -572,13 +596,19 @@ def launch(args):
 
   if args.from_run:
     source_cfg = ledger.get(f"{args.from_run}:config")
-    require_stopped(ledger.get(f"{args.from_run}:app"))
-    if not source_cfg or any(source_cfg.get(k) != cfg[k] for k in ("phase", "iterations", "envs", "seeds")):
-      raise ValueError("Source run must have matching phase, iterations, envs and seeds.")
+    # A pinned checkpoint is immutable, so the source may still be running (another of its seeds).
+    if args.from_iteration is None:
+      require_stopped(ledger.get(f"{args.from_run}:app"))
+    if not source_cfg or any(source_cfg.get(k) != cfg[k] for k in ("phase", "iterations", "envs")):
+      raise ValueError("Source run must have matching phase, iterations and envs.")
+    if not set(cfg["seeds"]) <= set(source_cfg["seeds"]):
+      raise ValueError(f"Seeds must be among the source run's: {source_cfg['seeds']}.")
     for seed in cfg["seeds"]:
       entries = volume.listdir(f"/{args.from_run}/artifacts/s{seed}", recursive=True)
-      if not any(re.search(r"/checkpoints/[^/]+/model_\d+\.pt$", entry.path) for entry in entries):
-        raise ValueError(f"No published checkpoint for seed {seed} in {args.from_run}.")
+      step = resume_iteration(("/" + entry.path for entry in entries), args.from_iteration)
+      if step is None:
+        raise ValueError(f"No published checkpoint for seed {seed} in {args.from_run} to resume from.")
+      print(f"seed {seed}: resumes {args.from_run} at model_{step}.pt", flush=True)
 
   with tempfile.TemporaryDirectory() as temp:
     archive = Path(temp) / "source.tar"
@@ -770,6 +800,7 @@ def main():
   start.add_argument("--run")
   start.add_argument("--resume", action="store_true")
   start.add_argument("--from-run")
+  start.add_argument("--from-iteration", type=int, help="Resume the last source checkpoint up to this iteration.")
   start.add_argument("--allow-full", action="store_true")
   start.add_argument("--dry-run", action="store_true")
   start.add_argument("--cpu-probe", action="store_true")
