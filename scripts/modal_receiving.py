@@ -371,26 +371,32 @@ def build_image(modal, archive):
   )
 
 
-def cpu_probe(volume_name, index):
+def cpu_probe(volume_name, probe_id, index):
   import modal
 
   volume = modal.Volume.from_name(volume_name)
+  folder = MOUNT / probe_id
+  folder.mkdir(exist_ok=True)
+  (folder / f"writer-{index}").write_text(str(index))
+  volume.commit()
+  other = folder / f"writer-{1 - index}"
+  for _ in range(60):
+    volume.reload()
+    if other.exists() and other.read_text() == str(1 - index):
+      break
+    time.sleep(1)
+  else:
+    raise RuntimeError(f"CPU writer {index} did not see {other.name} after reload.")
+
   # GPU is omitted even on the locked CUDA image.
   listed = subprocess.run(
-    ["uv", "run", "--no-sync", "list-envs"], cwd=REPO, text=True, stdout=subprocess.PIPE, timeout=90
+    ["uv", "run", "--no-sync", "list-envs"], cwd=REPO, text=True, stdout=subprocess.PIPE, timeout=70
   )
   print(listed.stdout, flush=True)
   # This mjlab CLI returns the number of listed tasks as its process exit code.
   if TASK not in listed.stdout:
     raise RuntimeError(f"list-envs did not register {TASK} (status {listed.returncode})")
-  (MOUNT / f"writer-{index}").write_text(str(index))
-  volume.commit()
-  for _ in range(10):
-    volume.reload()
-    other = MOUNT / f"writer-{1 - index}"
-    if other.exists() and other.read_text() == str(1 - index):
-      return index
-    time.sleep(1)
+  return index
 
 
 def launch(args):
@@ -465,7 +471,8 @@ def launch(args):
       probe = app.function(**options, timeout=150)(cpu_probe)
       with modal.enable_output(), app.run():
         print(f"CPU app {app.app_id}", flush=True)
-        calls = [probe.spawn(args.volume, i) for i in range(2)]
+        probe_id = uuid.uuid4().hex
+        calls = [probe.spawn(args.volume, probe_id, i) for i in range(2)]
         if [call.get() for call in calls] != [0, 1]:
           raise RuntimeError("CPU probe did not see both concurrent writers")
     else:
