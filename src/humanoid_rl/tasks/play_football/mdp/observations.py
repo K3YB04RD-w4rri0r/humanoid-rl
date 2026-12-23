@@ -100,7 +100,11 @@ class ball_estimate:
     self.last_step = -1
     """env.common_step_counter of the last call: the state above is that step's."""
     self._pending_reset = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-    KickCommand.of(env, params.get("command_name", "kick")).vision = self
+    self._bind_command(env, params.get("command_name", "kick"))
+
+  def _bind_command(self, env: ManagerBasedRlEnv, command_name: str) -> None:
+    """Give the command this term, for its vision metrics. Overridden by tasks with another command."""
+    KickCommand.of(env, command_name).vision = self
 
   @property
   def has_seen(self) -> torch.Tensor:

@@ -110,19 +110,31 @@ class ball_out_of_view:
     centering_std: float = 0.5,
   ) -> torch.Tensor:
     command = _kick(env, command_name)
-    robot: Entity = env.scene[camera_cfg.name]
     ball = command.ball.data.root_link_pos_w
+    visible, in_view = self._in_view(env, ball, camera, camera_cfg, min_box_px, centering_weight, centering_std)
+    seen = command.vision.has_seen if command.vision is not None else torch.ones_like(visible)
+    far = torch.norm((ball - command.robot.data.root_link_pos_w)[:, :2], dim=-1) > release_distance
+    applies = command.before_kick & (~seen | far)
+    return applies.float() * (1.0 - in_view)
+
+  def _in_view(
+    self,
+    env: ManagerBasedRlEnv,
+    ball: torch.Tensor,
+    camera: PinholeCamera,
+    camera_cfg: SceneEntityCfg,
+    min_box_px: float,
+    centering_weight: float,
+    centering_std: float,
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    """(visible, in_view): v and v ((1 - w) + w exp(-(c / std)^2)) above, from the true ball."""
+    robot: Entity = env.scene[camera_cfg.name]
     cam_pos = robot.data.body_link_pos_w[:, camera_cfg.body_ids].reshape(-1, 3)
     cam_rot = matrix_from_quat(robot.data.body_link_quat_w[:, camera_cfg.body_ids].reshape(-1, 4))
     box, in_front = project_sphere_box(camera, cam_pos, cam_rot, ball, BALL_RADIUS)
     visible = in_front & box_in_image(camera, box, min_box_px) & ~self.occlusion(cam_pos, ball, BALL_RADIUS)
     centering = torch.exp(-torch.square(box_center_distance(camera, box) / centering_std))
-    in_view = torch.where(visible, (1.0 - centering_weight) + centering_weight * centering, 0.0)
-
-    seen = command.vision.has_seen if command.vision is not None else torch.ones_like(visible)
-    far = torch.norm((ball - command.robot.data.root_link_pos_w)[:, :2], dim=-1) > release_distance
-    applies = command.before_kick & (~seen | far)
-    return applies.float() * (1.0 - in_view)
+    return visible, torch.where(visible, (1.0 - centering_weight) + centering_weight * centering, 0.0)
 
 
 def still_after_kick(env: ManagerBasedRlEnv, command_name: str) -> torch.Tensor:
