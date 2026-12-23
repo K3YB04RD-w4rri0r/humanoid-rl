@@ -87,7 +87,7 @@ class motion_cost:
     posture_std: dict,
     trunk_cfg: SceneEntityCfg,
     feet_cfg: SceneEntityCfg,
-    limit: float = 0.10,
+    limit: float = 1.0,
   ) -> torch.Tensor:
     terms = torch.stack(
       (
